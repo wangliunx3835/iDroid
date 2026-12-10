@@ -10,8 +10,8 @@
     <string name="back">上一步</string>
     <string name="retry">重新检测</string>
 
-    <string name="welcome_title">欢迎使用 iDroid</string>
-    <string name="welcome_body">iDroid 在这个 App 里运行 iPhone 的系统 iOS。\n\n第一次启动前，App 会检查这台设备，然后从 Apple 的服务器下载 iOS 固件（约 %1$s）并做准备。固件是 Apple 的软件，下载即表示你同意按 Apple 的许可协议使用它。\n\n这些只需要做一次，比较花时间。下载期间可以离开 App。</string>
+    <string name="welcome_title">欢迎使用 PrismGuest</string>
+    <string name="welcome_body">PrismGuest 在这个 App 里运行 iPhone 的系统 iOS。\n\n第一次启动前，App 会检查这台设备，然后从 Apple 的服务器下载 iOS 固件（约 %1$s）并做准备。固件是 Apple 的软件，下载即表示你同意按 Apple 的许可协议使用它。\n\n这些只需要做一次，比较花时间。下载期间可以离开 App。</string>
     <string name="welcome_start">开始</string>
 
     <string name="device_title">设备检查</string>
@@ -58,13 +58,13 @@
     <string name="phantom_adb_xiaomi">小米、红米、POCO 手机需先在开发者选项中打开<b>USB 调试（安全设置）</b>，否则最后一条命令会被拒绝。</string>
     <string name="phantom_adb_note">App 读不到 ADB 设置的限制。重启手机后设置可能失效；如果重启后 iOS 被结束，请再运行一次。</string>
     <string name="battery_item">电池优化</string>
-    <string name="battery_off">已对 iDroid 关闭</string>
+    <string name="battery_off">已对 PrismGuest 关闭</string>
     <string name="battery_on">开启中：Android 可能在后台结束下载或 iOS</string>
     <string name="battery_allow">允许后台运行</string>
-    <string name="vendor_hint">部分手机（小米、华为、OPPO、vivo 等）还需要在系统的应用设置中允许 iDroid 自启动和后台运行。</string>
+    <string name="vendor_hint">部分手机（小米、华为、OPPO、vivo 等）还需要在系统的应用设置中允许 PrismGuest 自启动和后台运行。</string>
 
     <string name="firmware_title">iOS 固件</string>
-    <string name="firmware_body">适用于 %3$s 的 iOS %1$s（%2$s），来自 Apple 的服务器：只下载 iDroid 用到的部分，共 %4$s。</string>
+    <string name="firmware_body">适用于 %3$s 的 iOS %1$s（%2$s），来自 Apple 的服务器：只下载 PrismGuest 用到的部分，共 %4$s。</string>
     <string name="firmware_installed">固件已安装。</string>
     <string name="firmware_metered">当前是计费网络（移动数据？），下载量为 %1$s。</string>
     <string name="firmware_download">下载</string>
@@ -94,7 +94,7 @@
     <string name="firmware_delete">删除下载</string>
 
     <string name="first_boot_title">首次启动</string>
-    <string name="first_boot_body">iOS 的首次启动会建立应用注册库和主屏幕，<b>大约需要一分钟</b>，以后启动会更快。\n\n• 保持 iDroid 在前台、屏幕常亮。不要从最近任务里划掉它：那会结束 iOS。\n• 最好接上充电器：处理器会满负荷工作。\n• 从左边缘滑动的 Android 返回手势就是 iOS 的返回；音量键就是 iPhone 的音量键。</string>
+    <string name="first_boot_body">iOS 的首次启动会建立应用注册库和主屏幕，<b>大约需要一分钟</b>，以后启动会更快。\n\n• 保持 PrismGuest 在前台、屏幕常亮。不要从最近任务里划掉它：那会结束 iOS。\n• 最好接上充电器：处理器会满负荷工作。\n• 从左边缘滑动的 Android 返回手势就是 iOS 的返回；音量键就是 iPhone 的音量键。</string>
     <string name="first_boot_start">启动 iOS</string>
     <string name="first_boot_no_firmware">固件还没有安装。</string>
 
@@ -104,12 +104,12 @@
 
     <string name="notification_channel">固件下载</string>
     <string name="notification_title">正在下载 iOS 固件</string>
-    <!-- 安装分享给 iDroid 或用它打开的 IPA 文件（InstallActivity、Installer）。 -->
+    <!-- 安装分享给 PrismGuest 或用它打开的 IPA 文件（InstallActivity、Installer）。 -->
     <string name="ipa_target">安装到 iOS</string>
     <string name="ipa_not_ipa">不是 IPA 文件：%1$s</string>
     <string name="ipa_not_zip">%1$s 不是 IPA 文件（不是 ZIP 压缩包）。</string>
     <string name="ipa_no_payload">%1$s 里没有 App（缺少 Payload 文件夹）。</string>
-    <string name="ipa_no_ios">请先在 iDroid 中完成 iOS 的设置。</string>
+    <string name="ipa_no_ios">请先在 PrismGuest 中完成 iOS 的设置。</string>
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
 </resources>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.prismguest.panel;
 
 import android.content.Context;
 import android.util.Log;
@@ -18,7 +18,7 @@ import java.io.InputStreamReader;
  * that stops part way starts over. Run by DownloadService after the download.
  */
 final class FirmwareInstall {
-    private static final String TAG = "iDroid";
+    private static final String TAG = "PrismGuest";
 
     /**
      * The steps fwprep reports, with their weight in the whole (bytes it writes, or the

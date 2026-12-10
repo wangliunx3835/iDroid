@@ -2,7 +2,7 @@
 
 # Sourced by the scripts that set a device up. Where iOS lives on the device:
 #   IDROID_TARGET=shell (default)  /data/local/tmp/idroid, run by adb's shell user
-#   IDROID_TARGET=app              the app's data directory, run by the app (dev.idroid.panel)
+#   IDROID_TARGET=app              the app's data directory, run by the app (dev.prismguest.panel)
 # Defines D (the directory holding root/, disks/, logs), IK (ikernel there), and
 #   dsh 'commands'      run shell commands on the device as the owner of D
 #   dpush LOCAL REMOTE  copy a local file to a path the owner of D can write
@@ -16,7 +16,7 @@
 # run from there as the app's user (run-as may execute the app's files, the app itself may
 # not), beside the package's.
 export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
-PKG=dev.idroid.panel
+PKG=dev.prismguest.panel
 STAGE=/data/local/tmp/idroid
 if [ "${IDROID_TARGET:-shell}" = app ]; then
   D=/data/user/0/$PKG/files

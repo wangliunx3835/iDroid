@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.prismguest.panel;
 
 import android.content.ClipData;
 import android.content.Context;
@@ -42,8 +42,8 @@ import java.util.zip.ZipInputStream;
  * looks into the inbox when it starts.
  */
 final class Installer {
-    private static final String TAG = "iDroid";
-    static final String ACTION = "dev.idroid.panel.INSTALL";
+    private static final String TAG = "PrismGuest";
+    static final String ACTION = "dev.prismguest.panel.INSTALL";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     private Installer() { }

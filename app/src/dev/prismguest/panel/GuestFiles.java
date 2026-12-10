@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.prismguest.panel;
 
 import android.content.Context;
 import android.util.Log;
@@ -25,7 +25,7 @@ import java.util.zip.ZipFile;
  * scripts/install-installer.sh), with its launchd job.
  */
 final class GuestFiles {
-    private static final String TAG = "iDroid";
+    private static final String TAG = "PrismGuest";
 
     private GuestFiles() { }
 

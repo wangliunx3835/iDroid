@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.prismguest.panel;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;

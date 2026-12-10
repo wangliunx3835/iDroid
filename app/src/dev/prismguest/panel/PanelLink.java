@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dev.idroid.panel;
+package dev.prismguest.panel;
 
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -16,7 +16,7 @@ import java.util.concurrent.LinkedBlockingQueue;
  * state come in, touches and button changes go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
-    static final int PORT = 27042;
+    static final int PORT = 28462;
     private static final int FRAME = 0x42464449;  // 'IDFB'
     private static final int POWER = 0x57504449;  // 'IDPW'
     private static final int TOUCH = 0x43544449;  // 'IDTC'
