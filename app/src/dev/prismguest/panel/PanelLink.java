@@ -26,7 +26,7 @@ final class PanelLink {
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
 
-    static final int DOWN = 0, MOVE = 1, UP = 2;
+    static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     /** HID consumer page usages of the phone's buttons. */
     static final int USAGE_POWER = 0x30, USAGE_VOLUME_UP = 0xE9, USAGE_VOLUME_DOWN = 0xEA;
 
@@ -37,7 +37,7 @@ final class PanelLink {
         void onPower(boolean on);
         /** How often iOS draws at most, a second: what this screen should refresh at. */
         void onRefreshRate(int hz);
-        void onConnection(boolean connected);
+        void onConnection(PanelLink source, boolean connected);
     }
 
     private final Listener listener;
@@ -110,7 +110,7 @@ final class PanelLink {
                     int format = Gpu.isK60Ultra() ? BGRA_ROWS : 0;
                     send(packet(NO_PICTURES).putInt(1).putInt(format).putInt(format == BGRA_ROWS ? LZ4_ROWS : 0).putInt(0));
                 }
-                listener.onConnection(true);
+                listener.onConnection(this, true);
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {
                     in.readFully(header);
@@ -145,7 +145,7 @@ final class PanelLink {
             } finally {
                 if (socket != null) {
                     socket = null;
-                    listener.onConnection(false);
+                    listener.onConnection(this, false);
                 }
             }
             try {

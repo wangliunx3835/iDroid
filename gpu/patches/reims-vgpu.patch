@@ -1842,6 +1842,23 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      #[test]
      fn imports_whose_dma_buf_and_pointer_rt_refuses_count_so_on_vulkan() {
          use crate::core::num::ToUsize as _;
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+index 33a13c76e609e8b00622a204a2193d41c695bb74..b8f83276b0a140df4d33dce9d736050414d4a505 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+@@ -731,6 +731,12 @@ impl DeviceLoss {
+              makes the device again ({DEVICE_LOST})\n",
+             self.gpu
+         ));
++        #[cfg(target_os = "android")]
++        if let Some(path) = std::env::var_os("PRISMGUEST_DEVICE_LOST_FILE") {
++            if let Err(error) = std::fs::write(path, format!("{}{at}\n", self.gpu)) {
++                eprintln!("PrismGuest: cannot record GPU device loss: {error}");
++            }
++        }
+         // The driver's report of the fault, its addresses placed (`super::fault`).
+         if let Some(cause) = &cause {
+             for line in self.watch.lines(&self.gpu, cause.fault.as_deref(), when) {
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 index 07e0599adbf9df4691d9915e3c820556a5904f78..6ae21d9078026f8d48917e79c7dd88a6ca4191a9 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs

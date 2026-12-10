@@ -4,7 +4,8 @@ PrismGuest 是面向 Redmi K60 至尊版的 Android 应用，基于 [tiann/iDroi
 
 ## K60 至尊版
 
-- **桌面图标。** 保留图标数据库的共享文件映射，覆盖整段映射内混有共享页的情况。改动来自 [iDroid #53](https://github.com/tiann/iDroid/pull/53)。
+- **0.1.7-k60u。** 同步 iDroid 主线至 `1266b87`，包含输入取消、显示窗口归属和 IOSurface 行布局修复。K60U 在主机等待队列信号，绘制继续走 Metal/Vulkan。显示层重建时重送最近的 GPU 画面。如果 Vulkan 报告设备丢失，应用提供重启 iOS 的按钮，上一次故障日志保存在 `gpu-host-lost.log`。
+- **桌面图标。** 保留图标数据库的共享文件映射，覆盖整段映射内混有共享页的情况。采用上游合入的 [iDroid #14](https://github.com/tiann/iDroid/pull/14) 共享页复制实现。
 - **安装服务。** 支持 Darwin 的身份恢复标记，修复安装辅助服务临时使用 UID/GID 33 后无法恢复的问题。来源见 [iDroid #39](https://github.com/tiann/iDroid/pull/39)。
 - **软件回退显示。** 在 `corot` 的 Redmi K60 至尊版上，iOS 软件绘制的画面以 BGRA 原始像素传给 Android。首帧发全屏，后续发送首个和最后一个变化行之间的像素，相同画面跳过。Android 硬件 Canvas 处理颜色转换及缩放。全屏滑动仍可能需要传输整帧。在 `files/ikernel.log` 中查找 `panel negotiated K60U` 可确认启用；使用 `--log frames` 可查看字节数和更新帧数。
 - **K60U 软件绘制。** 0.1.3 恢复 iPhone 14 的 1170 × 2532 原生帧缓冲及 460 ppi。软件路径的来宾刷新目标仍为 30 Hz。面板连接支持 LZ4 1.10.0 无损行数据，原始 BGRA 用于低压缩收益的画面或旧客户端。日志 `actual software surface` 显示实际来宾尺寸，`panel BGRA` 中的 `wire`、`rows`、`encode_ms`、`send_ms` 分别记录实际负载字节、原始变化行字节、压缩耗时及写入耗时。
@@ -51,8 +52,13 @@ from Apple's servers onto the device. Website: [idroid.run](https://idroid.run/)
 
 ## Requirements
 
-- An arm64 Android device with Armv8.3 (LSE, RCpc, JSCVT, PAuth), Linux 5.13 or later,
-  8 GB of memory and 50 GB of free storage. The emulator works too, drawing on the CPU.
+- An arm64 Android device with LSE atomics, Linux 5.13 or later (5.10 where the processor
+  has no pointer authentication: 5.13 is for turning its keys off), 8 GB of memory and
+  50 GB of free storage. RCpc, JSCVT and pointer authentication (Armv8.3) are not required:
+  the shared cache's authenticated branches and loads are rewritten to plain ones when it
+  is prepared (and LDAPR to LDAR where the processor has no RCpc), and where the processor
+  lacks them, ikernel does what is left of them in software when they trap
+  (experimental). The emulator works too, drawing on the CPU.
 - To build: a Mac with Xcode (the iOS SDK builds the parts that run inside iOS), the
   Android SDK (platform 36, build-tools) and NDK 29, CMake and Ninja, a JDK, Go and Python 3
   ([`uv`](https://github.com/astral-sh/uv) for `fw/isa_census.py`); for the scripts that

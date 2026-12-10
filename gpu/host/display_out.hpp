@@ -26,6 +26,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -40,6 +41,7 @@ class DisplayOut {
 
   bool start(uint32_t width, uint32_t height, const std::string& relay) {
     width_ = width, height_ = height, relay_ = relay;
+    retain_ = getenv("PRISMGUEST_RETAIN_GPU_FRAME") != nullptr;
     const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
     media_status_t r = AImageReader_newWithUsage(static_cast<int32_t>(width), static_cast<int32_t>(height),
                                                  AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader_);
@@ -66,7 +68,7 @@ class DisplayOut {
   // Whether the app shows what is presented now.
   bool showing() {
     std::lock_guard<std::mutex> hold(lock_);
-    return link_ >= 0 && showing_;
+    return link_ >= 0 && (showing_ || (retain_ && latest_));
   }
 
   // How many pictures the library has drawn into the window so far.
@@ -97,29 +99,42 @@ class DisplayOut {
   // The reader's thread: a frame the library presented.
   void image_available() {
     std::lock_guard<std::mutex> hold(lock_);
+    acquire_frame();
+  }
+
+  void acquire_frame() {  // lock_ held
     AImage* image = nullptr;
     int fence = -1;
     media_status_t r = AImageReader_acquireNextImageAsync(reader_, &image, &fence);
-    if (r == AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED && !held_.empty()) {
-      // The app holds every image: the oldest goes back, whatever shows it.
-      AImage_delete(held_.begin()->second);
-      held_.erase(held_.begin());
-      ++forced_;
-      r = AImageReader_acquireNextImageAsync(reader_, &image, &fence);
-    }
+    acquire_pending_ = r == AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED;
+    if (acquire_pending_) return;  // retry after a real release instead of recycling an in-use buffer
     if (r != AMEDIA_OK || !image) {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
     }
     ++drawn_;
     drawn_changed_.notify_all();
-    AHardwareBuffer* buffer = nullptr;
-    if (link_ < 0 || !showing_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
-      if (fence >= 0) close(fence);
-      AImage_delete(image);
-      ++dropped_;
-      return;
+    auto frame = std::make_shared<Frame>(image, fence);
+    if (link_ < 0) return;
+    if (retain_) latest_ = frame;
+    if (showing_) deliver(frame);
+  }
+
+  struct Frame {
+    Frame(AImage* image, int fence) : image(image), fence(fence) {}
+    ~Frame() {
+      if (fence >= 0) AImage_deleteAsync(image, fence);
+      else AImage_delete(image);
     }
+    AImage* image;
+    int fence;
+  };
+
+  // Keep the same image lease for every layer displaying it, including a recreated layer.
+  void deliver(const std::shared_ptr<Frame>& frame) {
+    AHardwareBuffer* buffer = nullptr;
+    if (AImage_getHardwareBuffer(frame->image, &buffer) != AMEDIA_OK || !buffer) return;
+    const int fence = frame->fence;
     uint64_t id = 0;
     AHardwareBuffer_getId(buffer, &id);
     bool ok = true;
@@ -152,13 +167,11 @@ class DisplayOut {
       }
       ok = sendmsg(link_, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
     }
-    if (fence >= 0) close(fence);
     if (!ok) {
-      AImage_delete(image);
       ++dropped_;
       return;
     }
-    held_[seq] = image;
+    held_[seq] = frame;
     if (!delivered_first_) {
       AHardwareBuffer_Desc desc = {};
       AHardwareBuffer_describe(buffer, &desc);
@@ -177,7 +190,7 @@ class DisplayOut {
   }
 
   void forget_link() {  // lock_ held
-    for (auto& [seq, image] : held_) AImage_delete(image);
+    latest_.reset();
     held_.clear();
     sent_.clear();
     showing_ = false;
@@ -220,15 +233,20 @@ class DisplayOut {
         if (p.magic == kDisplayReleased) {
           auto it = held_.find(p.a);
           if (it != held_.end()) {
-            AImage_delete(it->second);
             held_.erase(it);
             ++released_;
+            if (acquire_pending_) acquire_frame();
           }
         } else if (p.magic == kDisplayShowing) {
           const bool showing = p.a != 0;
           if (showing != showing_) say_("the display: the app %s", showing ? "shows it" : "has no surface");
-          if (!showing) forget_link();  // (its buffers stay known to it, but cost little to send again)
           showing_ = showing;
+          // A stationary desktop may never submit another swap. A "showing" message also
+          // denotes a replacement surface when both old and new layers exist at the handoff.
+          if (showing && latest_) {
+            deliver(latest_);
+            say_("the display: replayed the latest GPU frame on the new layer");
+          }
         }
       }
       {
@@ -264,7 +282,9 @@ class DisplayOut {
   int link_ = -1;
   bool showing_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows
-  std::map<uint32_t, AImage*> held_;  // the frames the app has, by sequence
+  bool retain_ = false, acquire_pending_ = false;
+  std::shared_ptr<Frame> latest_;
+  std::map<uint32_t, std::shared_ptr<Frame>> held_;  // the frames the app has, by sequence
   uint32_t seq_ = 0;
   double since_ = 0;
   uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, forced_ = 0, failures_ = 0;

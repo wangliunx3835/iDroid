@@ -38,6 +38,8 @@ final class Gpu {
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
     static final String[] PROGRAMS = {"libgpuhost.so", "libreims_vgpu_compile.so", "libidroidrelay.so"};
 
+    static final String DEVICE_LOST_FILE = "gpu-device-lost";
+
     static boolean isK60Ultra() {
         return "corot".equalsIgnoreCase(Build.DEVICE) &&
                 ("23078RKD5C".equalsIgnoreCase(Build.MODEL) || Build.MODEL.toUpperCase(java.util.Locale.ROOT).contains("K60"));
@@ -57,6 +59,12 @@ final class Gpu {
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
+            File loss = new File(home, DEVICE_LOST_FILE);
+            if (loss.isFile()) {
+                if (log.exists() && !log.renameTo(new File(home, "gpu-host-lost.log")))
+                    Log.w(TAG, "Could not preserve the previous GPU log");
+                if (!loss.delete()) throw new IOException("Cannot clear previous GPU fault");
+            }
             log.delete();
             if (isK60Ultra()) {
                 try {
@@ -85,6 +93,10 @@ final class Gpu {
                     .redirectErrorStream(true)
                     .redirectOutput(log);
             configureHost(b, dir, c);
+            if (isK60Ultra()) {
+                b.environment().put("PRISMGUEST_DEVICE_LOST_FILE", new File(home, DEVICE_LOST_FILE).getPath());
+                b.environment().put("PRISMGUEST_RETAIN_GPU_FRAME", "1");
+            }
             Process p = b.start();
             // It listens once it has its device: a moment where there is one.
             for (int i = 0; i < (isK60Ultra() ? 450 : 150) && p.isAlive(); i++) {
@@ -140,6 +152,9 @@ final class Gpu {
     private static void configureHost(ProcessBuilder b, File dir, Context c) {
         if (isK60Ultra()) {
             File icd = new File(c.getApplicationInfo().nativeLibraryDir, "libvulkan_panfrost.so");
+            // PanVK's v11 same-queue GPU semaphore waits can lose the device on mixed
+            // graphics/compute submissions. Wait on the submitter; the GPU still renders.
+            b.environment().put("PANVK_KBASE_GPU_SEMAPHORE_WAITS", "0");
             b.environment().put("PRISMGUEST_PANVK_ICD", icd.getAbsolutePath());
         }
         b.environment().put("HOME", dir.getPath());

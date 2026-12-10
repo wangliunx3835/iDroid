@@ -37,11 +37,21 @@ final class Kernel {
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
+        return boot(c, false);
+    }
+
+    static synchronized State boot(Context c, boolean recover) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         HostBattery.start(c);
-        if (process != null && process.isAlive()) return State.RUNNING;
-        if (panelAnswers()) return State.RUNNING;
+        boolean lost = recover && new File(home(c), Gpu.DEVICE_LOST_FILE).isFile();
+        if (!lost && ((process != null && process.isAlive()) || panelAnswers())) return State.RUNNING;
         killAll();  // what is left of a boot that no longer serves the panel
+        if (lost) {
+            // Give the previous listener time to release its address after SIGKILL.
+            for (int i = 0; i < 40 && panelAnswers(); i++) android.os.SystemClock.sleep(50);
+            if (panelAnswers()) return State.FAILED;
+            process = null;
+        }
         File home = home(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";

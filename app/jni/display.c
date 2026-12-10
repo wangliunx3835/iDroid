@@ -98,24 +98,59 @@ static void send_showing(void) {  // g_lock held
 struct Shown {
   uint32_t generation;
   uint32_t replaced_seq;
-  int replaced;
+  int fence;
   struct Layer* layer;  // held
 };
 
-static void on_complete(void* context, ASurfaceTransactionStats* stats) {
-  struct Shown* shown = context;
-  int fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control);
-  if (fence >= 0) {
-    struct pollfd p = {fence, POLLIN, 0};
-    poll(&p, 1, 1000);
-    close(fence);
-  }
+static void finish_release(struct Shown* shown) {
   pthread_mutex_lock(&g_lock);
-  if (shown->replaced && shown->generation == g_generation && g_client >= 0)
+  if (shown->generation == g_generation && g_client >= 0)
     send_released(g_client, shown->replaced_seq);
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
   free(shown);
+}
+
+static void* finish_after_fence(void* context) {
+  struct Shown* shown = context;
+  struct pollfd p = {shown->fence, POLLIN, 0};
+  while (poll(&p, 1, -1) < 0 && errno == EINTR) {}
+  close(shown->fence);
+  finish_release(shown);
+  return NULL;
+}
+
+static void on_complete(void* context, ASurfaceTransactionStats* stats) {
+  struct Shown* shown = context;
+  shown->fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control);
+  if (shown->fence >= 0) {
+    struct pollfd p = {shown->fence, POLLIN, 0};
+    int ready;
+    do ready = poll(&p, 1, 20); while (ready < 0 && errno == EINTR);
+    if (ready == 0) {
+      // A stalled GPU must not hold the compositor callback thread across surface recreation.
+      // The reader bounds the number of distinct images awaiting release.
+      pthread_t waiter;
+      if (pthread_create(&waiter, NULL, finish_after_fence, shown) == 0) {
+        pthread_detach(waiter);
+        return;
+      }
+      finish_after_fence(shown);
+      return;
+    }
+    close(shown->fence);
+  }
+  finish_release(shown);
+}
+
+static void release_previous(ASurfaceTransaction* t) {
+  if (!g_on_screen) return;
+  struct Shown* shown = calloc(1, sizeof *shown);
+  shown->generation = g_generation;
+  shown->replaced_seq = g_on_screen_seq;
+  shown->layer = g_layer;
+  ++g_layer->holds;
+  ASurfaceTransaction_setOnComplete(t, shown, on_complete);
 }
 
 // Shows or hides the layer, and how much (g_lock held, g_layer there).
@@ -141,13 +176,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
     if (g_width > 0 && g_height > 0)
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
-    struct Shown* shown = calloc(1, sizeof *shown);
-    shown->generation = g_generation;
-    shown->replaced = g_on_screen;
-    shown->replaced_seq = g_on_screen_seq;
-    shown->layer = g_layer;
-    ++g_layer->holds;
-    ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+    release_previous(t);
     g_on_screen = 1;
     g_on_screen_seq = seq;
     g_frame_width = width, g_frame_height = height;
@@ -269,7 +298,14 @@ static void* listen_main(void* arg) {
 JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface) {
   (void)cls;
   pthread_mutex_lock(&g_lock);
-  if (g_layer) layer_drop(g_layer);
+  if (g_layer) {
+    ASurfaceTransaction* t = ASurfaceTransaction_create();
+    ASurfaceTransaction_reparent(t, g_layer->control, NULL);
+    release_previous(t);
+    ASurfaceTransaction_apply(t);
+    ASurfaceTransaction_delete(t);
+    layer_drop(g_layer);
+  }
   if (g_window) ANativeWindow_release(g_window);
   g_layer = NULL;
   g_window = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
@@ -281,7 +317,6 @@ JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setSurface(JNIEnv* 
   }
   g_rate_set = 0;  // a new layer has no rate yet
   // The frame that was on the old layer went with it.
-  if (g_on_screen && g_client >= 0) send_released(g_client, g_on_screen_seq);
   g_on_screen = 0;
   send_showing();
   if (!g_started) {

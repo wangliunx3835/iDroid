@@ -20,6 +20,11 @@ public final class MainActivity extends Activity {
     private AudioLink sound;
     private PanelView panel;
     private HomeReady homeReady;
+    private android.os.FileObserver gpuFaultObserver;
+    private android.app.AlertDialog gpuFaultDialog;
+    private int startGeneration;
+    private boolean faultDismissed;
+    private boolean recovering;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -40,6 +45,7 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
+        UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
     }
 
     @Override
@@ -130,23 +136,67 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         if (panel == null) return; // The launcher handed this start to SetupActivity.
-        final android.content.Context app = getApplicationContext();
-        new Thread(() -> {  // (it looks for a running system over the network first)
-            boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
-            Kernel.State state = Kernel.boot(app);
-            homeReady.start();  // after the boot: a new one has removed what the last said
-            if (state == Kernel.State.FAILED)
-                panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
-            else if (first)
-                panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
-        }, "boot").start();
+        startGuest(false);
         link.start();
         sound = new AudioLink();
         sound.start();
     }
 
+    private void startGuest(boolean recover) {
+        final int generation = ++startGeneration;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            boolean first = Setup.firstBoot(app);
+            Kernel.State state = Kernel.boot(app, recover);
+            runOnUiThread(() -> {
+                if (generation != startGeneration) return;
+                recovering = false;
+                homeReady.start();
+                if (state == Kernel.State.FAILED)
+                    panel.setStatus(getString(R.string.status_failed), getString(R.string.status_failed_detail));
+                else if (first)
+                    panel.setStatus(getString(R.string.status_first_boot), getString(R.string.status_first_boot_detail));
+                if (Gpu.isK60Ultra()) watchGpu(generation);
+            });
+        }, "boot").start();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void watchGpu(int generation) {
+        if (gpuFaultObserver != null) gpuFaultObserver.stopWatching();
+        gpuFaultObserver = new android.os.FileObserver(getFilesDir().getPath(), android.os.FileObserver.CLOSE_WRITE) {
+            @Override public void onEvent(int event, String name) {
+                if (Gpu.DEVICE_LOST_FILE.equals(name)) runOnUiThread(() -> showGpuLoss(generation));
+            }
+        };
+        gpuFaultObserver.startWatching();
+        showGpuLoss(generation);  // loss while stopped, or before registration
+    }
+
+    private void showGpuLoss(int generation) {
+        if (generation != startGeneration || isFinishing() || isDestroyed() || recovering || faultDismissed
+                || gpuFaultDialog != null || !new java.io.File(getFilesDir(), Gpu.DEVICE_LOST_FILE).isFile()) return;
+        gpuFaultDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.gpu_lost_title).setMessage(R.string.gpu_lost_message)
+                .setPositiveButton(R.string.gpu_restart, (dialog, which) -> {
+                    recovering = true;
+                    panel.onReady(false);
+                    startGuest(true);
+                })
+                .setNegativeButton(android.R.string.cancel, (dialog, which) -> faultDismissed = true)
+                .create();
+        gpuFaultDialog.setOnDismissListener(dialog -> gpuFaultDialog = null);
+        gpuFaultDialog.show();
+    }
+
     @Override
     protected void onStop() {
+        ++startGeneration;
+        if (gpuFaultObserver != null) gpuFaultObserver.stopWatching();
+        gpuFaultObserver = null;
+        if (gpuFaultDialog != null) gpuFaultDialog.dismiss();
+        gpuFaultDialog = null;
+        recovering = faultDismissed = false;
         if (sound != null) {
             sound.stop();
             sound = null;
