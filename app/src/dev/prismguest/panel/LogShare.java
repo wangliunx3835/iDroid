@@ -132,7 +132,10 @@ final class LogShare {
                 if (line.contains("GPU direct AHardwareBuffer panel")
                         || line.contains("direct AHardwareBuffer initialization failed")
                         || line.contains("native panel: first completed Vulkan draw")
-                        || line.contains("GPU color check") || line.contains("panel color check") || line.contains("display: recovered event") || line.contains("display: GPU fence sample") || line.contains("panel draw extent"))
+                        || line.contains("GPU color check") || line.contains("panel color check")
+                        || line.contains("separated graphics and compute Vulkan command buffers")
+                        || line.contains("display: recovered event") || line.contains("display: GPU fence sample")
+                        || line.contains("panel draw extent"))
                     s.append(line).append('\n');
             }
         } catch (IOException ignored) {}

@@ -35,8 +35,12 @@ CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1
 if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ]; then
   STRIP="$(dirname "$CC")/llvm-strip"
   "$STRIP" -o "$O/lib/arm64-v8a/libgpuhost.so" build/gpu/host/bin/gpu-host
-  "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu.so" build/gpu/host/lib/libreims_vgpu.so
-  "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu_compile.so" build/gpu/host/bin/reims-vgpu-compile
+  # build-gpu lib produces the runtime and its matching compiler in dist.
+  # A standalone prebuilt host has only the copies shipped alongside it.
+  gpu_runtime=build/gpu/host
+  if [ -d build/gpu/dist ]; then gpu_runtime=build/gpu/dist; fi
+  "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu.so" "$gpu_runtime/lib/libreims_vgpu.so"
+  "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu_compile.so" "$gpu_runtime/bin/reims-vgpu-compile"
   mkdir -p "$O/assets/gpu"
   python3 scripts/prepare-panvk.py "$O/lib/arm64-v8a"
   cp -R gpu/panvk/licenses "$O/assets/gpu/panvk-licenses"

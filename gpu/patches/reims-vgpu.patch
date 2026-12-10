@@ -2020,7 +2020,7 @@ index c6f580b38d4c59dc0276d7805a0e8ccd854a147f..50ee1e64a812894fdd8c619f484e8c77
          return Err(format!("{} is not there", program.display()));
      }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
-index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b307f9244 100644
+index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..e35407fd75c5e9fd23ffa5819a0f24f5fc8b4634 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
 @@ -6,9 +6,12 @@
@@ -2109,7 +2109,17 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
  }
  
  /// One image of the swapchain.
-@@ -271,6 +280,9 @@ pub struct RtSwapchain {
+@@ -259,6 +268,9 @@ impl Chain {
+ /// A window's swapchain on the rt platform's device (the module doc), on the window's render
+ /// thread.
+ pub struct RtSwapchain {
++    // PanVK's Android WSI fallback can block in vkQueuePresentKHR. Wait for
++    // this image before taking the queue lock shared with the submit thread.
++    wait_frame_before_present: bool,
+     /// The device, whose instance the surface is of and whose presenting queue presents.
+     device: RtObj<RtDevice>,
+     /// rt's logical device's commands.
+@@ -271,6 +283,9 @@ pub struct RtSwapchain {
      swapchain_api: khr::swapchain::Device,
      /// The surface, owned.
      surface: vk::SurfaceKHR,
@@ -2119,7 +2129,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
      /// The present mode.
      mode: vk::PresentModeKHR,
      /// The fence each image is taken with.
-@@ -358,7 +370,8 @@ impl Remaking for Remake<'_> {
+@@ -358,7 +373,8 @@ impl Remaking for Remake<'_> {
  impl RtSwapchain {
      /// A swapchain over `surface`, presented on `device`'s presenting queue, made at the first
      /// draw. Refused, with the surface destroyed, where the device's queue family does not
@@ -2129,7 +2139,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
      ///
      /// # Safety
      ///
-@@ -383,7 +396,8 @@ impl RtSwapchain {
+@@ -383,7 +399,8 @@ impl RtSwapchain {
              reason
          };
          // SAFETY: `surface` and `physical` are live, of one instance.
@@ -2139,7 +2149,15 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
          // SAFETY: as above.
          let modes =
              unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
-@@ -401,6 +415,7 @@ impl RtSwapchain {
+@@ -395,12 +412,15 @@ impl RtSwapchain {
+         drop(wsi);
+         let fences = device.has_present_fences().then(Fences::default);
+         Ok(RtSwapchain {
++            wait_frame_before_present: cfg!(target_os = "android")
++                && std::env::var("PRISMGUEST_NATIVE_PANEL").as_deref() == Ok("1"),
+             device: device.clone_ref(),
+             vk,
+             physical,
              surface_api,
              swapchain_api,
              surface,
@@ -2147,7 +2165,20 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
              mode,
              fence,
              chain: None,
-@@ -1220,7 +1235,9 @@ impl RtSwapchain {
+@@ -775,7 +795,11 @@ impl RtSwapchain {
+         image.acquired = false;
+         let scheduling = trace::on().then(trace::now);
+         let began = long_waits::begin();
+-        let scheduled = raw.wait_until_scheduled();
++        let scheduled = if self.wait_frame_before_present {
++            raw.wait_until_completed()
++        } else {
++            raw.wait_until_scheduled()
++        };
+         began.end("window-scheduled");
+         if scheduled.is_err() || raw.status() == rt::CommandBufferStatus::Error {
+             if self.device.is_lost() {
+@@ -1220,7 +1244,9 @@ impl RtSwapchain {
          } else {
              FIFO_IMAGES
          };
@@ -2158,7 +2189,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
          if caps.max_image_count != 0 {
              count = count.min(caps.max_image_count);
          }
-@@ -1234,7 +1251,7 @@ impl RtSwapchain {
+@@ -1234,7 +1260,7 @@ impl RtSwapchain {
          let info = vk::SwapchainCreateInfoKHR::default()
              .surface(self.surface)
              .min_image_count(count)
@@ -2167,7 +2198,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
              .image_color_space(COLOR_SPACE)
              .image_extent(extent)
              .image_array_layers(1)
-@@ -1266,8 +1283,9 @@ impl RtSwapchain {
+@@ -1266,8 +1292,9 @@ impl RtSwapchain {
              let mode = if self.is_mailbox() { "MAILBOX" } else { "FIFO" };
              log::info!(
                  target: TARGET,
@@ -2179,7 +2210,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
              );
          }
          Ok(Chain {
-@@ -1300,7 +1318,8 @@ impl RtSwapchain {
+@@ -1300,7 +1327,8 @@ impl RtSwapchain {
                  refused("vkGetSwapchainImagesKHR", e)
              })?;
          let extent = info.image_extent;
@@ -2189,7 +2220,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
          let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
          let mut images: Vec<Image> = Vec::with_capacity(raw_images.len());
          let undo = |images: Vec<Image>, e: Refused| {
-@@ -1412,6 +1431,67 @@ impl Drop for RtSwapchain {
+@@ -1412,6 +1440,67 @@ impl Drop for RtSwapchain {
      }
  }
  
@@ -2257,10 +2288,95 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -1424,6 +1504,78 @@ mod tests {
+@@ -1424,6 +1513,163 @@ mod tests {
      use crate::rt_platform::RtPlatform;
      use crate::rt_platform::unbuilt::RtRefusal;
  
++    #[test]
++    fn k60_mixed_transition_commits_once_and_reads_the_last_render_on_vulkan() {
++        const NAME: &str = "rt_platform::swapchain::tests::k60_mixed_transition_commits_once_and_reads_the_last_render_on_vulkan";
++        // Device selection is process-wide. Exercise the Android setting without
++        // changing it for other tests running on this Vulkan device.
++        if std::env::var_os("PRISMGUEST_SEGMENT_TEST_CHILD").is_none() {
++            let status = std::process::Command::new(std::env::current_exe().unwrap())
++                .args(["--exact", NAME, "--nocapture"])
++                .env("PRISMGUEST_SEGMENT_TEST_CHILD", "1")
++                .env("PRISMGUEST_SPLIT_MIXED_ENCODERS", "1")
++                .status()
++                .unwrap();
++            assert!(status.success());
++            return;
++        }
++        use crate::core::platform::resource::Library as _;
++        use std::sync::atomic::{AtomicUsize, Ordering};
++        use std::sync::Arc;
++
++        let device = RtPlatform::new().system_default_device().unwrap();
++        let library = device.new_library(include_bytes!("../../../../tests/shaders/compute_add.metallib"))
++            .unwrap().unwrap().unwrap();
++        let function = library.new_function(OnFault::Return, "add_one").unwrap().unwrap();
++        let pipeline = device.new_compute_pipeline_state_for_function(Some(&function)).unwrap().unwrap();
++        let raw = device.rt();
++        let queue = raw.new_command_queue(4).unwrap();
++        let gate = raw.new_shared_event().unwrap();
++        let done = raw.new_shared_event().unwrap();
++        let calls = Arc::new(AtomicUsize::new(0));
++        let texture = raw.new_texture_for_views(&texture::drawable_descriptor(
++            1170, 2532, vk::Format::R8G8B8A8_UNORM)).unwrap();
++        let buffer = || device.new_buffer_of_length(OnFault::Return, 256, 0).unwrap().unwrap();
++        let input = buffer();
++        let output = buffer();
++        for frame in 1..=16u64 {
++            let cb = queue.command_buffer().unwrap();
++            cb.encode_wait_for_event(gate.as_event(), frame).unwrap();
++            let calls = Arc::clone(&calls);
++            let count = Arc::clone(&calls);
++            cb.add_completed_handler(move |_| { count.fetch_add(1, Ordering::Relaxed); }).unwrap();
++            let mut expected = 0;
++            let mut mixes = 0;
++            let before = crate::rt_platform::device::metrics().unwrap().segment_end_barriers;
++            // Encoder shapes from the two K60U losses. The last compute reads a
++            // pixel drawn by the preceding pass, even when a guest wait holds the commit.
++            let runs: &[usize] = if frame % 2 == 1 { &[2, 20] } else { &[6, 7, 10] };
++            for &renders in runs {
++                for pass_index in 0..renders {
++                    let green = (pass_index as u64 + frame) % 2 == 0;
++                    let mut pass = rt::RenderPassDescriptor::default();
++                    let c = &mut pass.color_attachments[0];
++                    c.texture = Some(texture.clone());
++                    c.load_action = rt::LoadAction::Clear;
++                    c.store_action = rt::StoreAction::Store;
++                    c.clear_color = rt::ClearColor { red: 0., green: f64::from(green), blue: 1., alpha: 1. };
++                    expected = if green { 0xffffff00_u32 } else { 0xffff0000_u32 };
++                    cb.render_command_encoder(&pass).unwrap().end_encoding();
++                }
++                let mut blit = cb.blit_command_encoder().unwrap();
++                blit.copy_from_texture_to_buffer(&texture, rt::TexturePlace::default(),
++                    [1, 1, 1], input.rt(), rt::BufferLayout { offset: 0, bytes_per_row: 256, bytes_per_image: 256 }).unwrap();
++                blit.end_encoding();
++                let mut compute = cb.compute_command_encoder(rt::DispatchType::Serial).unwrap();
++                compute.set_compute_pipeline_state(pipeline.rt()).unwrap();
++                compute.set_buffer(Some(output.rt()), 0, 0).unwrap();
++                compute.set_buffer(Some(input.rt()), 0, 1).unwrap();
++                compute.dispatch_threadgroups([1, 1, 1], [1, 1, 1]).unwrap();
++                compute.end_encoding();
++                mixes += 1;
++            }
++            cb.encode_signal_event(done.as_event(), frame).unwrap();
++            cb.commit().unwrap();
++            assert_eq!(done.signaled_value(), frame - 1);
++            assert_eq!(calls.load(Ordering::Relaxed) as u64, frame - 1);
++            gate.set_signaled_value(frame);
++            cb.wait_until_completed().unwrap();
++            assert_eq!(cb.status(), rt::CommandBufferStatus::Completed);
++            assert_eq!(calls.load(Ordering::Relaxed) as u64, frame);
++            assert_eq!(done.signaled_value(), frame);
++            // Shared memory is read only after this frame's command buffer completed.
++            assert_eq!(unsafe { *output.contents().as_ptr::<u32>() }, expected + 1);
++            assert!(crate::rt_platform::device::metrics().unwrap().segment_end_barriers - before >= mixes * 2);
++        }
++    }
++
 +    #[test]
 +    fn full_size_panel_copy_replaces_the_previous_frame_on_vulkan() {
 +        let platform = RtPlatform::new();
@@ -2336,7 +2452,20 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
      /// Every refusal of rt's counted so far, by kind.
      fn refusals() -> Vec<u64> {
          let counts = crate::answer::degradation_counts();
-@@ -2007,7 +2159,7 @@ mod tests {
+@@ -1561,9 +1807,9 @@ mod tests {
+         } else {
+             "FIFO"
+         };
+-        let start = format!("a window's swapchain presents with {mode}, {images} images (");
+-        assert!(
+-            told.len() == 1 && told[0].starts_with(&start) && told[0].ends_with(" asked for)"),
++        let (requested, _) = swapchain.told.expect("the swapchain logged its image counts");
++        let format = format_name(swapchain.format);
++        assert_eq!(told, [format!("a window's swapchain presents with {mode}, {images} images ({requested} asked for) of {format}")],
+             "{told:?}"
+         );
+         drop(swapchain);
+@@ -2007,7 +2253,7 @@ mod tests {
              formats: *mut vk::SurfaceFormatKHR,
          ) -> vk::Result {
              let format = vk::SurfaceFormatKHR {
@@ -2345,7 +2474,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..f3e9fbab422aa7889051709351f3f29b
                  color_space: COLOR_SPACE,
              };
              // SAFETY: the command's out pointers, `formats` of `*count` entries where given.
-@@ -2084,3 +2236,31 @@ mod tests {
+@@ -2084,3 +2330,31 @@ mod tests {
          assert_eq!(counted, [2, 2], "surfaces made, destroyed");
      }
  }

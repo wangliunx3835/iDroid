@@ -99,6 +99,9 @@ final class Gpu {
                 b.environment().put("REIMS_VGPU_WINDOW_REFRESH_RATE", String.valueOf(targetRefresh(c)));
                 b.environment().put("PRISMGUEST_DEVICE_LOST_FILE", new File(home, DEVICE_LOST_FILE).getPath());
                 b.environment().put("PRISMGUEST_SPLIT_MIXED_ENCODERS", "1");
+                // Route Mesa's CSF fault report to this boot's GPU log (redirected stderr).
+                b.environment().put("MESA_LOG", "file");
+                b.environment().put("MESA_LOG_LEVEL", "info");
             }
             Process p = b.start();
             // It listens once it has its device: a moment where there is one.
