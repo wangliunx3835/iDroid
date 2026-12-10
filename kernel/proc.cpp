@@ -526,6 +526,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     for (char** s = envp; *s; ++s) free(*s);
     free(argv);
     free(envp);
+    if (strstr(gpath, ".app/") && !strstr(gpath, ".appex/")) {
+      const char* name = strrchr(gpath, '/');
+      logf("guest app spawned: %s pid %d", name ? name + 1 : gpath, pid);
+    }
     ILOG(kTrap, "  posix_spawn %s -> pid %d (host %d, task %d)", gpath, pid, host, slot);
     return trap::Sys::ok();
   }

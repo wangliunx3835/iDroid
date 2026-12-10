@@ -77,6 +77,7 @@ void* touch_main(void* arg) {
   uint8_t pkt[20];
   size_t have = 0;
   uint64_t at = 0;  // when the client's touches happened, as it last said
+  unsigned releases = 0;
   while (true) {
     ssize_t r = recv(fd, pkt + have, sizeof pkt - have, 0);
     if (r < 0 && errno == EINTR) continue;
@@ -119,7 +120,12 @@ void* touch_main(void* arg) {
     } else {
       break;
     }
-    if (InputSink sink = g_sink.load()) sink(in);
+    if (InputSink sink = g_sink.load()) {
+      sink(in);
+      if (in.kind == Input::kTouch && in.b == 2)
+        logf("panel input: delivered release %u, guest input timestamp %llu", ++releases,
+             static_cast<unsigned long long>(in.time_ns));
+    }
   }
   Input ended{};
   ended.kind = Input::kDisconnected;

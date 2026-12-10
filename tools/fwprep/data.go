@@ -322,6 +322,13 @@ func dataCmd(args []string) error {
 // gpuDisplay selects the single-plane BGRA framebuffer used by the Android display link.
 // Merge the managed global preferences of an existing installation before every GPU boot.
 func gpuDisplay(root string) error {
+	if err := setPanelFramebuffer(root); err != nil {
+		return err
+	}
+	return restoreDesktopJobs(root)
+}
+
+func setPanelFramebuffer(root string) error {
 	path := filepath.Join(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist")
 	prefs := map[string]any{}
 	format := plist.BinaryFormat

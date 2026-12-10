@@ -901,9 +901,18 @@ index b6d7cc56da71fcd883fc638b2df25507c144f773..1e33524fbfa63cc1de8ef33a5b2d585d
      let mut sizes = Vec::new();
      for line in text.lines() {
 diff --git a/crates/reims-vgpu-vulkan/Cargo.toml b/crates/reims-vgpu-vulkan/Cargo.toml
-index 7477f8adb5dc1dd6134519657285bd5543786e80..6de7cf8ff2e6dbe34f58860ca74472a39f12d7b0 100644
+index 7477f8adb5dc1dd6134519657285bd5543786e80..c597da71bafae3e601c51cce2db93cde704de90b 100644
 --- a/crates/reims-vgpu-vulkan/Cargo.toml
 +++ b/crates/reims-vgpu-vulkan/Cargo.toml
+@@ -16,7 +16,7 @@ testkit = []
+ parking_lot.workspace = true
+ zerocopy.workspace = true
+ # metal2vulkan's Metal types, for the enums and descriptor values the runtime's calls take.
+-metal2vulkan.workspace = true
++metal2vulkan = { workspace = true, features = ["iosurface-rgb444"] }
+ # The library's runtime (`rt_platform`, `RtPlatform`), and our side of its seam (`seam`).
+ metal2vulkan-runtime.workspace = true
+ # The debug lines that time the runtime's compiles (gpu/timing.rs), through core's logger.
 @@ -40,7 +40,7 @@ libc.workspace = true
  
  # On Linux the OS services are this crate's own (`os/linux.rs`): threads, clocks, the views of
@@ -3099,7 +3108,7 @@ index 9a668c16ba3d240809253ef82e3c8db107a5925d..22ff6f44edf179cda9c1533c6eb4b6fc
      use std::cell::Cell;
  
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 31859d8435ceebf2c2f22436bf364b9441740ba6..58afba6ef450f52e6c9093a31989b6d3f9b4f42b 100644
+index 31859d8435ceebf2c2f22436bf364b9441740ba6..76412928f509a25d4b673061996039eebfbd5531 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
 @@ -245,7 +245,7 @@ pub(crate) mod worker;
@@ -3111,6 +3120,141 @@ index 31859d8435ceebf2c2f22436bf364b9441740ba6..58afba6ef450f52e6c9093a31989b6d3
  pub(crate) use video::same_rate_mode;
  pub use video::{
      Decoded, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput,
+@@ -14791,6 +14791,134 @@ lacks {part}"
+         assert!(failed.is_empty(), "{}", failed.join("\n"));
+     }
+ 
++    fn widget_surface(side: usize, private: bool) {
++        use reims_vgpu_graphics::wire::RgfxSurfaceFacts;
++        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
++        type P = reims_vgpu_vulkan::RtPlatform;
++        let size = (side as u64, side as u64);
++        let y_row = side.next_multiple_of(256);
++        let uv_row = (2 * side).next_multiple_of(256);
++        let uv_at = (y_row * side).next_multiple_of(16384);
++        let bytes_len = uv_at + uv_row * side;
++        let (mut dec, device) = surface_decoder::<P>();
++        let (tx, rx) = std::sync::mpsc::channel();
++        dec.set_completion_sink(Arc::new(move |m| {
++            let _ = tx.send(m);
++        }));
++        buffer_holding(&mut dec, &device, 10, &vec![0x51; bytes_len]);
++        let mut desc = surface_desc(542, size);
++        desc.usage = 5;
++        desc.options = if private { 2 << 4 } else { 0 };
++        let facts = RgfxSurfaceFacts {
++            surface_pixel_format: u32::from_be_bytes(*b"444f"),
++            plane_count: 2,
++            width: side as u32,
++            height: side as u32,
++            chroma_offset: uv_at as u64,
++            chroma_bytes_per_row: uv_row as u64,
++            ..RgfxSurfaceFacts::default()
++        };
++        let make = surface_texture_message(11, desc, y_row as u64, &facts);
++        assert_eq!(dec.decode(&device, &make).unwrap(), Ok(()));
++        dec.set_context(Some(1));
++        let vs = super::draw_cost::fixture::<P>(&device, "render_vbuf");
++        let fs = super::draw_cost::fixture::<P>(&device, "render_color");
++        let pipeline = device
++            .new_render_pipeline_state_full(&FullRenderPipelineDesc {
++                colors: vec![(
++                    0,
++                    if private {
++                        super::draw_cost::over(542)
++                    } else {
++                        ColorAttachmentDesc {
++                            pixel_format: 542,
++                            ..Default::default()
++                        }
++                    },
++                )],
++                ..FullRenderPipelineDesc::new(&vs, Some(&fs))
++            })
++            .unwrap()
++            .unwrap();
++        assert_eq!(
++            dec.insert(context_obj(20), ObjHandle::RenderPipeline(pipeline))
++                .unwrap(),
++            Ok(())
++        );
++        let quad = shared_quad([8, 24, 8, 24], size);
++        let color = [1f32, 0., 0.5, 0.25];
++        buffer_holding(&mut dec, &device, 21, quad.as_bytes());
++        buffer_holding(&mut dec, &device, 22, color.as_bytes());
++        let ops = shared_pass(
++            context_obj(11),
++            size,
++            [0., 1., 0.25, 0.5],
++            context_obj(20),
++            (context_obj(21), context_obj(22)),
++            &[(0, 0)],
++            None,
++        );
++        let q = RgfxQueueCreate {
++            header: RgfxMsgHeader {
++                r#type: RGFX_CMD_QUEUE_CREATE,
++                size: size_of::<RgfxQueueCreate>() as u32,
++                seqno: 0,
++            },
++            obj_id: context_obj(1),
++            ..RgfxQueueCreate::default()
++        };
++        assert_eq!(dec.decode(&device, q.as_bytes()).unwrap(), Ok(()));
++        let cb = shared_command_buffer(1, 0x101, 1, &ops);
++        assert_eq!(dec.decode(&device, &cb).unwrap(), Ok(()));
++        assert_eq!(
++            rx.recv_timeout(std::time::Duration::from_secs(15))
++                .unwrap()
++                .status,
++            0
++        );
++        let Some(ObjHandle::Texture(t)) = dec.object(context_obj(11)) else {
++            panic!("missing widget surface");
++        };
++        let pixels = kernel_reads::<P>(&device, "read_texels_float", t, size, (None, None));
++        let Some(ObjHandle::Buffer(b)) = dec.object(context_obj(10)) else {
++            panic!("missing IOSurface storage");
++        };
++        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
++        // The completed pass wrote a Shared buffer, held alive by the decoder.
++        let bytes = unsafe { std::slice::from_raw_parts(b.contents().as_ptr::<u8>(), bytes_len) };
++        for y in 0..side {
++            for x in 0..side {
++                let expected = if (8..24).contains(&x) && (8..24).contains(&y) {
++                    if private {
++                        [255., 191., 176., 255.]
++                    } else {
++                        [255., 0., 128., 255.]
++                    }
++                } else {
++                    [0., 255., 64., 255.]
++                };
++                let actual = pixels[y * side + x].map(|v| (v * 255.).round());
++                assert_eq!(actual, expected, "widget at ({x}, {y})");
++                let cbcr = uv_at + uv_row * y + 2 * x;
++                assert_eq!(
++                    [bytes[cbcr + 1], bytes[y_row * y + x], bytes[cbcr]],
++                    [expected[0] as u8, expected[1] as u8, expected[2] as u8],
++                    "surface at ({x}, {y})"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn on_vulkan_rgb444_widget_draw_and_clear_reach_both_surface_planes() {
++        widget_surface(32, false);
++    }
++
++    #[test]
++    fn on_vulkan_rgb444_widget_private_512_square_blends_into_both_planes() {
++        widget_surface(512, true);
++    }
++
+     /// On the Vulkan platform, a surface's copy that one context draws and another composites
+     /// reads in the second as the first drew it, and as the guest's CPU wrote it, of BGRA8 and of
+     /// RGBA16F: texel by texel, sampled minified through a linear sampler, and composited over
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
 index cca407e2104ad1a8be5dc933e15957f85e07f025..1d94ec0c43d8980a0314a0a9bf4bafbb0fb796e6 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs

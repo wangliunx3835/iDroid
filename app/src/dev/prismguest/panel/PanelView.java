@@ -534,6 +534,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    private long gestureNumber;
+    private final Runnable reportTouchFrames = () -> {
+        synchronized (lock) {
+            android.util.Log.i("PrismGuest", "panel gesture " + gestureNumber
+                    + " after 2s: frames=" + (linkFrames + DisplayLink.frames()) + " connected=" + connected);
+        }
+    };
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;
@@ -589,6 +597,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 if (f >= 0) {
                     send(timeOf(e), f, PanelLink.UP, e.getX(i), e.getY(i));
                     pointerOfFinger[f] = -1;
+                    if (action == MotionEvent.ACTION_UP) {
+                        synchronized (lock) {
+                            ++gestureNumber;
+                            android.util.Log.i("PrismGuest", "panel gesture " + gestureNumber
+                                    + " released: frames=" + (linkFrames + DisplayLink.frames()));
+                        }
+                        removeCallbacks(reportTouchFrames);
+                        postDelayed(reportTouchFrames, 2000);
+                    }
                 }
                 break;
             }

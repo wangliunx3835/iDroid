@@ -62,3 +62,64 @@ func TestEnsureOwnJobsNoCache(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRestoreInstalledDesktop(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	disabled := filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist")
+	for _, p := range []string{cache, disabled} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ext = "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex"
+	for p, d := range map[string]map[string]any{
+		cache + ".orig": {"LaunchDaemons": map[string]any{"D": map[string]any{"Label": "com.apple.dasd", "LaunchEvents": map[string]any{"ev": true}}, "C": map[string]any{"Label": "com.apple.chronod", "RunAtLoad": true}, "X": map[string]any{"Label": "disabled.other"}}, "AppExtensions": map[string]any{ext: "photo", "unrelated": "other"}},
+		cache:           {"LaunchDaemons": map[string]any{"D": map[string]any{"Label": "com.apple.dasd", "Program": "custom"}, "customJob": "present"}, "AppExtensions": map[string]any{"custom": "other"}},
+		disabled:        {"com.apple.chronod": true, "com.apple.dasd": true, "other": true},
+	} {
+		if err := writePlist(p, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gpuDisplay(root); err != nil {
+		t.Fatal(err)
+	}
+	doc, _, err := desktopPlist(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := doc["LaunchDaemons"].(map[string]any)
+	if len(jobs) != 3 || jobs["customJob"] != "present" || jobs["C"].(map[string]any)["RunAtLoad"] != true {
+		t.Fatal(jobs)
+	}
+	job := jobs["D"].(map[string]any)
+	if job["Program"] != "custom" || job["LaunchEvents"] == nil {
+		t.Fatal(job)
+	}
+	if !reflect.DeepEqual(doc["AppExtensions"], map[string]any{ext: "photo", "custom": "other"}) {
+		t.Fatal(doc)
+	}
+	dis, _, err := desktopPlist(disabled)
+	if err != nil || !reflect.DeepEqual(dis, map[string]any{"other": true}) {
+		t.Fatal(dis, err)
+	}
+	before, _ := os.Stat(cache)
+	if err := gpuDisplay(root); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(cache)
+	if !os.SameFile(before, after) {
+		t.Fatal("rewrote a current cache")
+	}
+	if err := os.WriteFile(cache, []byte("broken"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gpuDisplay(root); err == nil {
+		t.Fatal("expected invalid cache to fail")
+	}
+	b, _ := os.ReadFile(cache)
+	if string(b) != "broken" {
+		t.Fatal("overwrote invalid cache")
+	}
+}

@@ -189,8 +189,8 @@ final class Gpu {
         Process p = new ProcessBuilder(fwprep.getPath(), "gpu-display", new File(home, "root").getPath())
                 .redirectErrorStream(true).redirectOutput(new File(home, "gpu-display.log")).start();
         try {
-            if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) || p.exitValue() != 0)
-                Log.w(TAG, "Could not set the Core Animation framebuffer format (gpu-display.log)");
+            if (!p.waitFor(15, java.util.concurrent.TimeUnit.SECONDS) || p.exitValue() != 0)
+                Log.w(TAG, "Could not finish guest desktop preparation (gpu-display.log)");
         } finally {
             if (p.isAlive()) p.destroyForcibly();
         }

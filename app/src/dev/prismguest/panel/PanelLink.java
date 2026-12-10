@@ -41,7 +41,16 @@ final class PanelLink {
     }
 
     private final Listener listener;
-    private final LinkedBlockingQueue<byte[]> outgoing = new LinkedBlockingQueue<>();
+    private static final class Packet {
+        final Socket connection;
+        final byte[] data;
+        Packet(Socket connection, byte[] data) {
+            this.connection = connection;
+            this.data = data;
+        }
+    }
+
+    private final LinkedBlockingQueue<Packet> outgoing = new LinkedBlockingQueue<>();
     private volatile boolean running = true;
     private volatile Socket socket;
     private long touchTime;  // the time the server has for the touches that follow
@@ -89,7 +98,8 @@ final class PanelLink {
     }
 
     private void send(ByteBuffer packet) {
-        if (socket != null) outgoing.offer(packet.array());
+        Socket connection = socket;
+        if (connection != null) outgoing.offer(new Packet(connection, packet.array()));
     }
 
     private void readLoop() {
@@ -159,16 +169,18 @@ final class PanelLink {
     private void writeLoop() {
         while (running) {
             try {
-                byte[] packet = outgoing.take();
-                Socket s = socket;
-                if (s == null) continue;
-                OutputStream out = s.getOutputStream();
-                out.write(packet);
-                out.flush();
+                Packet packet = outgoing.take();
+                if (socket != packet.connection) continue;
+                try {
+                    OutputStream out = packet.connection.getOutputStream();
+                    out.write(packet.data);
+                    out.flush();
+                } catch (IOException failure) {
+                    android.util.Log.w("PrismGuest", "Panel input write failed; reconnecting", failure);
+                    try { packet.connection.close(); } catch (IOException ignored) { }
+                }
             } catch (InterruptedException e) {
                 return;
-            } catch (IOException e) {
-                // The reader notices the broken connection and reconnects.
             }
         }
     }
