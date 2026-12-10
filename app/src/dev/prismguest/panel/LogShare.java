@@ -125,6 +125,16 @@ final class LogShare {
         StringBuilder s = new StringBuilder();
         if (d != null) s.append("Android active mode ").append(d.getMode()).append(" app refresh ")
                 .append(d.getRefreshRate()).append(" Hz at collection\n");
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(
+                new File(Kernel.home(c), "gpu-host.log")))) {
+            String line;
+            for (int i = 0; i < 4096 && (line = r.readLine()) != null; i++) {
+                if (line.contains("GPU direct AHardwareBuffer panel")
+                        || line.contains("direct AHardwareBuffer initialization failed")
+                        || line.contains("native panel: first completed Vulkan draw"))
+                    s.append(line).append('\n');
+            }
+        } catch (IOException ignored) {}
         if (!DisplayLink.LOADED) return s.append("Hardware buffer display unavailable\n").toString();
         long[] a = DisplayLink.latchHistory();
         s.append("GPU layer target ").append(a[1]).append(" Hz; visible distinct latch timestamps ")
@@ -153,6 +163,8 @@ final class LogShare {
             String name = procLine(new File(proc, "comm"));
             if (!(name.equals("SpringBoard") || name.equals("backboardd") || name.equals("PosterBoard")
                     || name.startsWith("WidgetRenderer") || name.equals("runningboardd")
+                    || name.equals("dasd") || name.equals("duetexpertd") || name.equals("coreduetd")
+                    || name.equals("contextstored") || name.startsWith("UserEventAgent") || name.contains("Poster")
                     || name.equals("lsd") || name.equals("chronod") || name.contains("Widget"))) continue;
             out.append(pid).append(' ').append(name).append('\n');
             File task = new File(proc, "task");

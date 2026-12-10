@@ -68,7 +68,7 @@ func inspectPosterContainer(c *os.Root, prepare bool, out io.Writer) error {
 		}
 	}
 	stores, descriptors, renders := 0, 0, 0
-	err := fs.WalkDir(c.FS(), "Library", func(name string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(c.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -78,7 +78,7 @@ func inspectPosterContainer(c *os.Root, prepare bool, out io.Writer) error {
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
-		if d.IsDir() && (name == "Library/Caches" || strings.Count(name, "/") > 12) {
+		if d.IsDir() && (name == "tmp" || strings.Count(name, "/") > 18) {
 			return fs.SkipDir
 		}
 		if d.IsDir() && d.Name() == "PRBPosterExtensionDataStore" {

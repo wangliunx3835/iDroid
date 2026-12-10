@@ -233,7 +233,7 @@ index 9fabf22f117fcd9850e0b8c86c570096ed1f4671..2cc30aaf590792bf90a32541dc386738
          command.iosurface_id,
          generation,
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
-index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..afe620f645c0dee41fa3da33ca8150bde6f08f22 100644
+index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..489b0a622abeff02cf9ad7710b137be8d4b5fac1 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
 +++ b/crates/reims-vgpu-graphics/src/device.rs
 @@ -942,6 +942,12 @@ pub trait Host: Send + Sync + 'static {
@@ -258,6 +258,32 @@ index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..afe620f645c0dee41fa3da33ca8150bd
      pub(crate) fn set_quiesce_within(&self, within: Duration) {
          *self.shared.quiesce_within.lock() = within;
      }
+@@ -2691,6 +2697,7 @@ pub struct CompleteAnswer {
+     asked: Asked,
+     /// A `PRESENT_SURFACE`'s: counted in its display's presents owed while it lives.
+     _owed: Option<OwedPresent>,
++    display_copy: bool,
+ }
+ 
+ /// A `PRESENT_SURFACE`'s answer.
+@@ -2854,6 +2861,9 @@ impl<'a> QueueClaim<'a> {
+ }
+ 
+ impl CompleteAnswer {
++    /// The native Android bridge releases the source once its matching window draw completes.
++    pub fn require_display_copy(&mut self) { self.display_copy = true; }
++    pub fn await_display_copy(&self) -> bool { self.display_copy }
+     /// Posts the `COMPLETE` with `status` onto the control completion ring, waiting for nothing,
+     /// on whichever thread gives it: the platform's that run a command buffer's handlers, where a
+     /// drain's or a display hold's answer is given as the buffer completes, hold up every queue's
+@@ -5547,6 +5557,7 @@ impl Shared {
+             later: false,
+             asked: Asked::now(kind),
+             _owed: None,
++            display_copy: false,
+         }
+     }
+ 
 diff --git a/crates/reims-vgpu-graphics/src/device/tests.rs b/crates/reims-vgpu-graphics/src/device/tests.rs
 index b377c6f02f92b8f86284570f80ce3660bf46f16d..2125cc14212cee244e11d8780c8bfa7f1c2f08f3 100644
 --- a/crates/reims-vgpu-graphics/src/device/tests.rs
@@ -1994,7 +2020,7 @@ index c6f580b38d4c59dc0276d7805a0e8ccd854a147f..50ee1e64a812894fdd8c619f484e8c77
          return Err(format!("{} is not there", program.display()));
      }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
-index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..7c383f745b802030376a67eb4d3389aba35b0c4b 100644
+index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..03d3ebe2eff6ddb0562a8294c376cc567f8cb68d 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
 @@ -6,9 +6,12 @@
@@ -2056,6 +2082,8 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..7c383f745b802030376a67eb4d3389ab
 -        return Err(Refused(
 -            "the window's surface offers no B8G8R8A8_UNORM in SRGB_NONLINEAR".to_owned(),
 -        ));
+-    }
+-    Ok(())
 +    let panvk_window = cfg!(target_os = "android")
 +        && std::env::var_os("PRISMGUEST_PANVK_ICD").is_some();
 +    let format = surface_format(&formats, panvk_window).ok_or_else(|| {
@@ -2068,8 +2096,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..7c383f745b802030376a67eb4d3389ab
 +    })?;
 +    if panvk_window {
 +        eprintln!("PrismGuest: PanVK window format R8G8B8A8_UNORM (RGBA_8888)");
-     }
--    Ok(())
++    }
 +    Ok(format)
  }
  
@@ -2172,6 +2199,477 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..7c383f745b802030376a67eb4d3389ab
                  color_space: COLOR_SPACE,
              };
              // SAFETY: the command's out pointers, `formats` of `*count` entries where given.
+@@ -2084,3 +2103,31 @@ mod tests {
+         assert_eq!(counted, [2, 2], "surfaces made, destroyed");
+     }
+ }
++
++#[cfg(target_os = "android")]
++mod panel;
++
++/// Output target selected once when the render window is created.
++pub enum RtOutput {
++    Window(RtSwapchain),
++    #[cfg(target_os = "android")]
++    Direct(panel::NativePanel),
++}
++impl RtOutput {
++    #[cfg(target_os = "android")]
++    pub fn native_panel(device: &RtObj<RtDevice>) -> Result<Self, Refused> {
++        panel::NativePanel::new(device).map(Self::Direct)
++    }
++    pub fn acquire(&mut self, size: (u64,u64)) -> Acquired {
++        match self { Self::Window(s)=>s.acquire(size), #[cfg(target_os="android")] Self::Direct(s)=>s.acquire(size) }
++    }
++    pub fn texture(&self, f: Frame) -> Option<&RtObj<RtTexture>> {
++        match self { Self::Window(s)=>s.texture(f), #[cfg(target_os="android")] Self::Direct(s)=>s.texture(f) }
++    }
++    pub fn encode_ready(&self,f:Frame,cb:&RtCommandBuffer)->bool {
++        match self { Self::Window(s)=>s.encode_ready(f,cb), #[cfg(target_os="android")] Self::Direct(s)=>s.encode_ready(f,cb) }
++    }
++    pub fn present(&mut self, f:Frame,cb:&RtCommandBuffer)->bool {
++        match self { Self::Window(s)=>s.present(f,cb), #[cfg(target_os="android")] Self::Direct(s)=>s.present(f,cb) }
++    }
++}
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain/panel.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain/panel.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..acaf9252cf6b14eae754554a051c970333370c37
+--- /dev/null
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain/panel.rs
+@@ -0,0 +1,433 @@
++//! Direct gralloc presentation on Android. Each slot is owned by Vulkan during the
++//! draw and by the display from the release barrier until the last layer releases it.
++use super::*;
++use ash::vk::AHardwareBuffer;
++use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
++use std::sync::atomic::{AtomicU8, Ordering};
++use std::sync::{Arc, mpsc};
++use std::thread::JoinHandle;
++type Layout = unsafe extern "C" fn(*mut AHardwareBuffer, *mut u64, *mut u64) -> i32;
++
++#[repr(C)]
++#[derive(Default)]
++struct Description {
++    width: u32,
++    height: u32,
++    layers: u32,
++    format: u32,
++    usage: u64,
++    stride: u32,
++    reserved: u32,
++    reserved64: u64,
++}
++
++#[link(name = "android")]
++unsafe extern "C" {
++    fn AHardwareBuffer_allocate(desc: *const Description, out: *mut *mut AHardwareBuffer) -> i32;
++    fn AHardwareBuffer_release(buffer: *mut AHardwareBuffer);
++}
++type Busy = unsafe extern "C" fn(*mut AHardwareBuffer) -> i32;
++type Submit = unsafe extern "C" fn(*mut AHardwareBuffer);
++
++struct Slot {
++    vk: ash::Device,
++    buffer: *mut AHardwareBuffer,
++    linear: bool,
++    flight: Arc<AtomicU8>,
++    image: vk::Image,
++    memory: vk::DeviceMemory,
++    texture: Option<RtObj<RtTexture>>,
++}
++// The presenter moves to its render thread before use and has exclusive use of each slot.
++unsafe impl Send for Slot {}
++
++impl Drop for Slot {
++    fn drop(&mut self) {
++        drop(self.texture.take());
++        unsafe {
++            self.vk.destroy_image(self.image, None);
++            self.vk.free_memory(self.memory, None);
++            AHardwareBuffer_release(self.buffer);
++        }
++    }
++}
++
++impl Slot {
++    fn new(
++        device: &RtObj<RtDevice>,
++        width: u32,
++        height: u32,
++        linear: bool,
++    ) -> Result<Self, Refused> {
++        let raw = device.rt().raw();
++        let desc = Description {
++            width,
++            height,
++            layers: 1,
++            format: 1,
++            usage: (1 << 8) | (1 << 9) | (1 << 11) | if linear { 0x33 } else { 0 },
++            ..Default::default()
++        };
++        let mut buffer = std::ptr::null_mut();
++        let status = unsafe { AHardwareBuffer_allocate(&desc, &mut buffer) };
++        if status != 0 || buffer.is_null() {
++            return Err(Refused(format!("gralloc allocation: {status}")));
++        }
++        let mut s = Self {
++            vk: raw.device.clone(),
++            buffer,
++            linear,
++            flight: Arc::new(AtomicU8::new(0)),
++            memory: vk::DeviceMemory::null(),
++            image: vk::Image::null(),
++            texture: None,
++        };
++        let mut layout = vk::SubresourceLayout::default();
++        let mut bytes = 0;
++        let mut bits;
++        let mut fd: Option<OwnedFd> = None;
++        let handle_type = if linear {
++            let enabled = |name: &std::ffi::CStr| {
++                device
++                    .rt()
++                    .extensions()
++                    .iter()
++                    .any(|s| s.as_c_str() == name)
++            };
++            if !enabled(ash::ext::image_drm_format_modifier::NAME)
++                || !enabled(ash::khr::external_memory_fd::NAME)
++                || !enabled(ash::ext::external_memory_dma_buf::NAME)
++            {
++                return Err(Refused("linear dma-buf extensions unavailable".into()));
++            }
++            let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"prism_panel_linear_fd".as_ptr()) };
++            if sym.is_null() {
++                return Err(Refused("missing verified layout probe".into()));
++            }
++            let probe: Layout = unsafe { std::mem::transmute(sym) };
++            let num = unsafe { probe(buffer, &mut layout.row_pitch, &mut bytes) };
++            if num < 0 {
++                return Err(Refused(
++                    "gralloc linear layout could not be verified".into(),
++                ));
++            }
++            let owned = unsafe { OwnedFd::from_raw_fd(num) };
++            let ext = ash::khr::external_memory_fd::Device::new(raw.instance, raw.device);
++            let mut props = vk::MemoryFdPropertiesKHR::default();
++            unsafe {
++                ext.get_memory_fd_properties(
++                    vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
++                    num,
++                    &mut props,
++                )
++            }
++            .map_err(|e| refused("query panel dma-buf memory", e))?;
++            bits = props.memory_type_bits;
++            fd = Some(owned);
++            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT
++        } else {
++            let ext = ash::android::external_memory_android_hardware_buffer::Device::new(
++                raw.instance,
++                raw.device,
++            );
++            let mut props = vk::AndroidHardwareBufferPropertiesANDROID::default();
++            unsafe { ext.get_android_hardware_buffer_properties(buffer, &mut props) }
++                .map_err(|e| refused("query panel AHB", e))?;
++            bits = props.memory_type_bits;
++            bytes = props.allocation_size;
++            vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID
++        };
++        let format = vk::Format::R8G8B8A8_UNORM;
++        let usage = crate::swapchain::USAGE;
++        let mut handle = vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
++        let mut info = vk::ImageCreateInfo::default()
++            .push_next(&mut handle)
++            .image_type(vk::ImageType::TYPE_2D)
++            .format(format)
++            .extent(vk::Extent3D {
++                width,
++                height,
++                depth: 1,
++            })
++            .mip_levels(1)
++            .array_layers(1)
++            .samples(vk::SampleCountFlags::TYPE_1)
++            .tiling(vk::ImageTiling::OPTIMAL)
++            .usage(usage)
++            .sharing_mode(vk::SharingMode::EXCLUSIVE);
++        let planes = [layout];
++        let mut modifier = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default()
++            .drm_format_modifier(0)
++            .plane_layouts(&planes);
++        if linear {
++            info = info
++                .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
++                .push_next(&mut modifier);
++        }
++        s.image = unsafe { raw.device.create_image(&info, None) }
++            .map_err(|e| refused("create panel image", e))?;
++        let mut import = vk::ImportAndroidHardwareBufferInfoANDROID::default().buffer(buffer);
++        let mut import_fd = vk::ImportMemoryFdInfoKHR::default().handle_type(handle_type);
++        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(s.image);
++        let mut allocation = vk::MemoryAllocateInfo::default().push_next(&mut dedicated);
++        if let Some(f) = &fd {
++            let req = unsafe { raw.device.get_image_memory_requirements(s.image) };
++            if req.size > bytes {
++                return Err(Refused("gralloc buffer too small for panel image".into()));
++            }
++            bits &= req.memory_type_bits;
++            import_fd.fd = f.as_raw_fd();
++            allocation = allocation.push_next(&mut import_fd);
++        } else {
++            allocation = allocation.push_next(&mut import);
++        }
++        if bits == 0 || bytes == 0 {
++            return Err(Refused("no compatible gralloc memory".into()));
++        }
++        allocation = allocation
++            .memory_type_index(bits.trailing_zeros())
++            .allocation_size(bytes);
++        s.memory = unsafe { raw.device.allocate_memory(&allocation, None) }
++            .map_err(|e| refused("import panel memory", e))?;
++        if let Some(f) = fd {
++            let _ = f.into_raw_fd();
++        } // Vulkan owns the fd after a successful import.
++        unsafe { raw.device.bind_image_memory(s.image, s.memory, 0) }
++            .map_err(|e| refused("bind panel buffer", e))?;
++        let desc = texture::drawable_descriptor(width, height, format);
++        let spec = vk::SwapchainCreateInfoKHR::default()
++            .image_format(format)
++            .image_usage(usage)
++            .image_extent(vk::Extent2D { width, height })
++            .image_array_layers(1);
++        let (idx, own) = device
++            .index_for(
++                NEXT_DRAWABLE,
++                texture::reaches(desc.usage, desc.pixel_format),
++                0,
++            )
++            .ok_or_else(|| Refused("no panel texture index".into()))?;
++        let made = unsafe { device.rt().wrap_drawable(&desc, idx, s.image, &spec, true) };
++        match made {
++            Ok(t) => s.texture = Some(texture::drawable(device, t, own)),
++            Err(e) => {
++                if let Some(index) = own {
++                    device.indices().give_back(index);
++                }
++                return Err(Refused(format!("wrap panel buffer: {e}")));
++            }
++        }
++        Ok(s)
++    }
++}
++
++// FIFO delivery preserves commit order even when the GPU retires several frames
++// at once. The render thread can submit the next drawable while a frame is running.
++struct Delivery {
++    cb: rt::CommandBuffer,
++    buffer: *mut AHardwareBuffer,
++    ready: vk::Semaphore,
++    flight: Arc<AtomicU8>,
++}
++// The slot and its Vulkan device live until the worker has drained all deliveries.
++// Flight state 1 prevents reusing the image while the worker touches it.
++unsafe impl Send for Delivery {}
++impl Delivery {
++    fn finish(self, vk: &ash::Device, submit: Submit) {
++        let ok = self.cb.wait_until_completed().is_ok()
++            && self.cb.status() == rt::CommandBufferStatus::Completed;
++        if ok {
++            unsafe { submit(self.buffer) };
++        }
++        unsafe { vk.destroy_semaphore(self.ready, None) };
++        self.flight.store(if ok { 0 } else { 2 }, Ordering::Release);
++    }
++}
++
++/// The Android compositor's native target on the same Vulkan device as the guest.
++pub struct NativePanel {
++    slots: Vec<Slot>,
++    device: RtObj<RtDevice>,
++    held: Option<u32>,
++    ready: vk::Semaphore,
++    busy: Busy,
++    submit: Submit,
++    deliveries: Option<mpsc::Sender<Delivery>>,
++    worker: Option<JoinHandle<()>>,
++}
++impl NativePanel {
++    pub fn new(device: &RtObj<RtDevice>) -> Result<Self, Refused> {
++        let raw = device.rt().raw();
++        let has_api = unsafe {
++            raw.instance.get_device_proc_addr(
++                raw.device.handle(),
++                c"vkGetAndroidHardwareBufferPropertiesANDROID".as_ptr(),
++            )
++        }
++        .is_some();
++        let extensions = device.rt().extensions();
++        let enabled = |name: &std::ffi::CStr| extensions.iter().any(|s| s.as_c_str() == name);
++        if !enabled(ash::ext::queue_family_foreign::NAME) {
++            return Err(Refused("foreign queue family unavailable".into()));
++        }
++        let has_ahb =
++            has_api && enabled(ash::android::external_memory_android_hardware_buffer::NAME);
++        let busy = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"prism_panel_busy".as_ptr()) };
++        let submit = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"prism_panel_submit".as_ptr()) };
++        if busy.is_null() || submit.is_null() {
++            return Err(Refused("missing native display transport".into()));
++        }
++        let dimension = |key| {
++            std::env::var(key)
++                .ok()
++                .and_then(|s| s.parse::<u32>().ok())
++                .filter(|&n| n > 0)
++                .ok_or_else(|| Refused(format!("missing {key}")))
++        };
++        let (w, h) = (
++            dimension("PRISMGUEST_PANEL_WIDTH")?,
++            dimension("PRISMGUEST_PANEL_HEIGHT")?,
++        );
++        let mut slots = Vec::new();
++        let first = if has_ahb {
++            Slot::new(device, w, h, false)
++        } else {
++            Err(Refused("AHB extension unavailable".into()))
++        };
++        let first = first.or_else(|e| {
++            eprintln!("PrismGuest: {e}; probing linear GPU dma-buf");
++            Slot::new(device, w, h, true)
++        })?;
++        let linear = first.linear;
++        slots.push(first);
++        for _ in 1..4 {
++            slots.push(Slot::new(device, w, h, linear)?);
++        }
++        let submit = unsafe { std::mem::transmute::<*mut libc::c_void, Submit>(submit) };
++        let (deliveries, rx) = mpsc::channel::<Delivery>();
++        let vk = raw.device.clone();
++        let worker = std::thread::Builder::new()
++            .name("panel-fences".into())
++            .spawn(move || {
++                for frame in rx {
++                    frame.finish(&vk, submit);
++                }
++            })
++            .map_err(|e| Refused(format!("panel delivery worker: {e}")))?;
++        eprintln!(
++            "PrismGuest: GPU direct AHardwareBuffer panel {w}x{h}, four compositor-fenced buffers, verified_linear={linear}"
++        );
++        Ok(Self {
++            slots,
++            device: device.clone_ref(),
++            held: None,
++            ready: vk::Semaphore::null(),
++            busy: unsafe { std::mem::transmute::<*mut libc::c_void, Busy>(busy) },
++            submit,
++            deliveries: Some(deliveries),
++            worker: Some(worker),
++        })
++    }
++    pub fn acquire(&mut self, _size: (u64, u64)) -> Acquired {
++        if self.device.is_lost() {
++            return Acquired::Lost;
++        }
++        if let Some(i) = self.held {
++            return Acquired::Image(Frame::at(i));
++        }
++        for (i, s) in self.slots.iter_mut().enumerate() {
++            let flight = s.flight.load(Ordering::Acquire);
++            if flight == 1 {
++                continue;
++            }
++            let state = if flight == 2 {
++                -1
++            } else {
++                unsafe { (self.busy)(s.buffer) }
++            };
++
++            if state < 0 {
++                let tex = s.texture.as_ref().unwrap();
++                let w = tex.rt().descriptor().width;
++                let h = tex.rt().descriptor().height;
++                match Slot::new(&self.device, w, h, s.linear) {
++                    Ok(new) => *s = new,
++                    Err(e) => {
++                        eprintln!("PrismGuest: panel slot replacement: {e}");
++                        return Acquired::Failed;
++                    }
++                }
++            } else if state != 0 {
++                continue;
++            }
++            let vk = self.device.rt().raw().device;
++            let Ok(ready) =
++                (unsafe { vk.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) })
++            else {
++                return Acquired::Failed;
++            };
++            if unsafe { s.texture.as_ref().unwrap().rt().drawable_acquired() }.is_err() {
++                unsafe { vk.destroy_semaphore(ready, None) };
++                return Acquired::Failed;
++            }
++            self.ready = ready;
++            self.held = Some(i as u32);
++            return Acquired::Image(Frame::at(i as u32));
++        }
++        Acquired::Retry
++    }
++    pub fn texture(&self, f: Frame) -> Option<&RtObj<RtTexture>> {
++        self.slots.get(f.index() as usize)?.texture.as_ref()
++    }
++    pub fn encode_ready(&self, f: Frame, cb: &RtCommandBuffer) -> bool {
++        self.texture(f)
++            .is_some_and(|t| unsafe { cb.rt().present_drawable(t.rt(), self.ready) }.is_ok())
++    }
++    pub fn present(&mut self, f: Frame, cb: &RtCommandBuffer) -> bool {
++        let cb = cb.rt();
++        if matches!(
++            cb.status(),
++            rt::CommandBufferStatus::NotEnqueued | rt::CommandBufferStatus::Enqueued
++        ) {
++            return false;
++        }
++        let slot = &self.slots[f.index() as usize];
++        slot.flight.store(1, Ordering::Release);
++        let work = Delivery {
++            cb: cb.clone(),
++            buffer: slot.buffer,
++            ready: self.ready,
++            flight: slot.flight.clone(),
++        };
++        self.ready = vk::Semaphore::null();
++        self.held = None;
++        if let Err(err) = self.deliveries.as_ref().unwrap().send(work) {
++            err.0.finish(self.device.rt().raw().device, self.submit);
++        }
++        true
++    }
++}
++impl Drop for NativePanel {
++    fn drop(&mut self) {
++        drop(self.deliveries.take());
++        if let Some(worker) = self.worker.take() {
++            let _ = worker.join();
++        }
++        if self.held.is_some() && !self.device.is_lost() {
++            // Flush an acquire which encoded no frame. The upload references the slot image.
++            if let Ok(queue) = self.device.rt().new_command_queue(1)
++                && let Ok(cb) = queue.command_buffer()
++                && cb.commit().is_ok()
++            {
++                let _ = cb.wait_until_completed();
++            }
++        }
++        unsafe {
++            self.device
++                .rt()
++                .raw()
++                .device
++                .destroy_semaphore(self.ready, None)
++        };
++    }
++}
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
 index 32c07c5e29a1e2a20c79f2960cf88a68c7cc942b..1012851474a114cf091346ce97f9c98a72d78acc 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
@@ -2835,7 +3333,7 @@ index af1fd2c36d254be7fd19ad4191bd177f13df541b..22c6b22ef6065cb06ad24eb69f7365c4
  )]
  pub(crate) fn none(why: &str) {
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 323eae85200036f6aad97056e62fc5b401729ee7..97ca25494db9457da29054b124556224b1e5b5db 100644
+index 323eae85200036f6aad97056e62fc5b401729ee7..8fb0dc6bfe0053c3cf3fd18dd225f8a4e7ffd1a2 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
 @@ -188,16 +188,16 @@ mod compile;
@@ -2876,7 +3374,28 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..97ca25494db9457da29054b124556224
  }
  
  /// A graphics device's callbacks. `raise_interrupt` is called on the thread that posts the event
-@@ -5605,6 +5605,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -3026,6 +3026,11 @@ impl<P: Platform> Drop for HeldAnswers<P> {
+     }
+ }
+ 
++pub(crate) fn native_panel() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| std::env::var_os("PRISMGUEST_NATIVE_PANEL").is_some())
++}
++
+ impl<P: Platform> DrawnPresents<P> {
+     /// The draw reads the surface whose block `hold` holds: it holds it until it has finished.
+     pub(crate) fn reading(&mut self, hold: Arc<DisplayHold>) {
+@@ -3068,7 +3073,7 @@ impl<P: Platform> DrawnPresents<P> {
+     pub(crate) fn after(self, command_buffer: &P::CommandBuffer) {
+         let DrawnPresents { answers, hold } = self;
+         let held = !answers.drawing.is_empty();
+-        let at_scheduling = hold.as_ref().is_none_or(|hold| hold.queued);
++        let at_scheduling = !native_panel() && hold.as_ref().is_none_or(|hold| hold.queued);
+         let answers = if held && at_scheduling {
+             // rt's one queue (above): the guest's next write of the surface runs after the draw.
+             let let_go = move || {
+@@ -5605,9 +5610,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
          &self,
          display: usize,
          iosurface_id: u32,
@@ -2884,7 +3403,12 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..97ca25494db9457da29054b124556224
          generation: Option<u64>,
          answer: PresentAnswer,
      ) {
-@@ -5662,7 +5663,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
++        let mut answer = answer;
++        if iosurface_id != 0 && native_panel() { answer.require_display_copy(); }
+         let (Some(presented), Some(staging)) =
+             (self.presented.get(display), self.colors.get(display))
+         else {
+@@ -5662,7 +5670,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                      Some(shown),
                      color,
                      answer,
@@ -2893,7 +3417,7 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..97ca25494db9457da29054b124556224
                      fill,
                  );
              }
-@@ -5818,8 +5819,13 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
+@@ -5818,8 +5826,13 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
          slow_answers::slow(kind, took_ns);
      }
  
@@ -2908,7 +3432,7 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..97ca25494db9457da29054b124556224
          display: u32,
          iosurface_id: u32,
          generation: Option<u64>,
-@@ -5827,7 +5833,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
+@@ -5827,7 +5840,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
      ) {
          stepped(|| {
              self.control
@@ -3578,6 +4102,125 @@ index a5f38b6bf658d2dbb3dcc662df81c909f36a4cdd..8f16665ac3249055463bc3a106e4c130
      pub(crate) fn fail_next_pass(&mut self) {
          self.fail_passes += 1;
      }
+diff --git a/crates/reims-vgpu/src/graphics/present.rs b/crates/reims-vgpu/src/graphics/present.rs
+index 3f4a254ff5ed17d87878252ca36a5cc56a11b857..ad9c3743ea8b951f689e166a3e80a0f03aa008f2 100644
+--- a/crates/reims-vgpu/src/graphics/present.rs
++++ b/crates/reims-vgpu/src/graphics/present.rs
+@@ -680,9 +680,11 @@ impl<P: Platform> State<P> {
+ pub(crate) trait Answer: Send {
+     /// Gives the answer.
+     fn answer_ok(self);
++    fn await_copy(&self) -> bool { false }
+ }
+ 
+ impl Answer for PresentAnswer {
++    fn await_copy(&self) -> bool { self.await_display_copy() }
+     fn answer_ok(self) {
+         self.answer(RGFX_STATUS_OK);
+     }
+@@ -716,6 +718,7 @@ struct Owed<A> {
+     answer: A,
+     /// Whether a window draw has taken it ([`PresentAnswers::drawn`]), for its timing line.
+     taken_by_draw: bool,
++    await_copy: bool,
+     /// When it was taken, shown, and the first draw that took it let go of what it held, and how.
+     taken: Taken,
+     shown: MonoTime,
+@@ -1236,6 +1239,7 @@ impl<A: Answer> PresentAnswers<A> {
+         let mut state = self.state.lock();
+         state.next += 1;
+         state.owed.push_back(Owed {
++            await_copy: answer.await_copy(),
+             answer,
+             taken_by_draw: false,
+             taken,
+@@ -1338,6 +1342,7 @@ impl<A: Answer> PresentAnswers<A> {
+             let mut number = state.next - state.owed.len().to_u64();
+             let mut answers = Vec::new();
+             while !state.owed.is_empty() && held_after.is_none_or(|r| number <= r) {
++                if state.owed.front().is_some_and(|owed| owed.await_copy && owed.drawn.is_none()) { break; }
+                 if let Some(owed) = state.owed.pop_front() {
+                     if summed {
+                         summary.push((owed.taken.at, owed.shown));
+@@ -1403,6 +1408,26 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn native_panel_releases_the_current_surface_after_its_draw() {
++        struct Exact(Arc<AtomicU64>);
++        impl Answer for Exact {
++            fn await_copy(&self) -> bool { true }
++            fn answer_ok(self) { self.0.fetch_add(1, Ordering::SeqCst); }
++        }
++        let count = Arc::new(AtomicU64::new(0));
++        let answers = PresentAnswers::<Exact>::default();
++        for i in 0..240 {
++            answers.shown(Exact(count.clone()), answers.taken());
++            answers.refreshed();
++            let drawing = answers.drawn();
++            answers.refreshed();
++            assert_eq!(count.load(Ordering::SeqCst), i);
++            answers.let_go(drawing, LetGo::Finished);
++            answers.refreshed();
++            assert_eq!(count.load(Ordering::SeqCst), i+1);
++        }
++    }
+     /// How the window treats each frame in [`guest_at_the_limit`].
+     #[derive(Clone, Copy)]
+     enum Window {
+diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
+index 1e1a0e2b1ff0b0667c7b498858b1ab2503d7097c..2b657ee6e235c8c8b5b92f4e09bcd98dd243ce70 100644
+--- a/crates/reims-vgpu/src/graphics/rt_window.rs
++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
+@@ -35,7 +35,7 @@ use reims_vgpu_graphics::region::Region;
+ use reims_vgpu_vulkan::RtPlatform;
+ use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
+ use reims_vgpu_vulkan::core::raise::OnFault;
+-use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
++use reims_vgpu_vulkan::rt_platform::swapchain::{RtSwapchain, RtOutput};
+ use reims_vgpu_vulkan::rt_platform::window_times;
+ use reims_vgpu_vulkan::swapchain::{Acquired, Refused};
+ use reims_vgpu_window::{
+@@ -122,7 +122,14 @@ impl FrameSink for RtScanoutSink {
+             return None;
+         }
+         self.log_route(target);
+-        match swapchain_over(&self.draw, target) {
++        #[cfg(target_os = "android")]
++        if super::native_panel() {
++            match entry::run(|_| RtOutput::native_panel(&self.draw.device)) {
++                Ok(swapchain) => return Some(Box::new(RtPresenter { draw: Arc::clone(&self.draw), swapchain })),
++                Err(e) => eprintln!("PrismGuest: direct AHardwareBuffer initialization failed: {e}; using driver swapchain"),
++            }
++        }
++        match swapchain_over(&self.draw, target).map(RtOutput::Window) {
+             Ok(swapchain) => Some(Box::new(RtPresenter {
+                 draw: Arc::clone(&self.draw),
+                 swapchain,
+@@ -169,7 +176,7 @@ struct RtPresenter {
+     /// The scanout's buffer, the queue and the scanout.
+     draw: Arc<ScanoutDraw<RtPlatform>>,
+     /// The swapchain.
+-    swapchain: RtSwapchain,
++    swapchain: RtOutput,
+ }
+ 
+ impl Presenter for RtPresenter {
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index f26c7b8db48f3008aea7274eeb67de5ef9a3e010..ea2bc170bd251519bcceb6999053439ef45bc6c2 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -948,6 +948,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+     ) -> Option<(P::CommandBuffer, DrawnPresents<P>)> {
+         self.scoped(|| {
+             let mut presents = self.presented.drawn();
++            if super::native_panel() && presents.latest().1 == 0 && self.presented.shows_surface() {
++                return None; // Android replays the retained output; never resample a retired guest surface.
++            }
+             let mut recorded = Encoded::RECORDED;
+             let shown = self.encode_shown(texture, region, &mut recorded);
+             if !recorded.recorded() {
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
 index 0e957b8474d4d15ce244dc55b2591fca38060d11..36615ed692e9b75aee366e1b3b3ec0b123ecbd8e 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs

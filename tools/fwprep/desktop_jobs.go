@@ -6,12 +6,18 @@ import (
 	"github.com/blacktop/go-plist"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 var desktopServices = map[string]bool{
 	"com.apple.dasd":        true,
 	"com.apple.chronod":     true,
 	"com.apple.PosterBoard": true,
+	// Duet obtains scheduling context through these Mach services.
+	"com.apple.coreduetd":           false,
+	"com.apple.duetexpertd":         false,
+	"com.apple.contextstored":       false,
+	"com.apple.UserEventAgent-Aqua": true,
 	// Widget extension processes ask these services on demand through launchd.
 	"com.apple.assistantd":         false,
 	"com.apple.mobileassetd":       false,
@@ -98,7 +104,22 @@ func restoreDesktopJobs(root string) error {
 		}
 		label, _ := source["Label"].(string)
 		eager, needed := desktopServices[label]
-		if !needed {
+		posterEvents := make(map[string]any)
+		events, _ := source["LaunchEvents"].(map[string]any)
+		for stream, raw := range events {
+			entries, _ := raw.(map[string]any)
+			selected := make(map[string]any)
+			for id, rule := range entries {
+				name := strings.ToLower(id)
+				if strings.Contains(name, "posterboard") || strings.Contains(name, "wallpaper") {
+					selected[id] = rule
+				}
+			}
+			if len(selected) > 0 {
+				posterEvents[stream] = selected
+			}
+		}
+		if !needed && len(posterEvents) == 0 {
 			continue
 		}
 		available[label] = true
@@ -109,15 +130,47 @@ func restoreDesktopJobs(root string) error {
 				delete(source, "KeepAlive")
 				delete(source, "LaunchEvents")
 			}
+			if !eager && len(posterEvents) > 0 {
+				source["LaunchEvents"] = posterEvents
+			}
 			jobs[key] = source
+			target = source
 			changes++
-			continue
 		}
 		job, ok := target.(map[string]any)
 		if !ok || job["Label"] != label {
 			return fmt.Errorf("desktop: invalid job %s", key)
 		}
+		if label == "com.apple.PosterBoard" {
+			env, _ := job["EnvironmentVariables"].(map[string]any)
+			if env == nil {
+				env = map[string]any{}
+				job["EnvironmentVariables"] = env
+			}
+			if _, configured := env["OS_ACTIVITY_DT_MODE"]; !configured {
+				env["OS_ACTIVITY_DT_MODE"] = "1"
+				changes++
+			}
+		}
 		if !eager {
+			for stream, raw := range posterEvents {
+				active, _ := job["LaunchEvents"].(map[string]any)
+				if active == nil {
+					active = map[string]any{}
+					job["LaunchEvents"] = active
+				}
+				group, _ := active[stream].(map[string]any)
+				if group == nil {
+					group = map[string]any{}
+					active[stream] = group
+				}
+				for id, rule := range raw.(map[string]any) {
+					if _, exists := group[id]; !exists {
+						group[id] = rule
+						changes++
+					}
+				}
+			}
 			continue
 		}
 		for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
@@ -148,21 +201,28 @@ func restoreDesktopJobs(root string) error {
 			return err
 		}
 	}
-	disabledPath := filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist")
-	d, format, err := desktopPlist(disabledPath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
 	enabled := 0
-	for label := range available {
-		if flag, ok := d[label].(bool); ok && flag {
-			delete(d, label)
-			enabled++
+	for _, name := range []string{"disabled.plist", "disabled.501.plist"} {
+		p := filepath.Join(root, "private/var/db/com.apple.xpc.launchd", name)
+		d, format, err := desktopPlist(p)
+		if os.IsNotExist(err) {
+			continue
 		}
-	}
-	if enabled > 0 {
-		if err := replaceDesktopPlist(disabledPath, d, format); err != nil {
+		if err != nil {
 			return err
+		}
+		n := 0
+		for label := range available {
+			if flag, ok := d[label].(bool); ok && flag {
+				delete(d, label)
+				n++
+			}
+		}
+		if n > 0 {
+			if err = replaceDesktopPlist(p, d, format); err != nil {
+				return err
+			}
+			enabled += n
 		}
 	}
 	fmt.Printf("desktop: original jobs %v; restored %d cache entries or triggers, enabled %d services\n", available, changes, enabled)

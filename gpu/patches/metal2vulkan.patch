@@ -601,10 +601,19 @@ index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb9
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec440cd29293 100644
+index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..3fcf1e76dc4c51b866221964f6b7cd59e8226a73 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -152,6 +152,15 @@ const _: () = {
+@@ -70,6 +70,8 @@ pub const TIME_DOMAINS: [vk::TimeDomainKHR; 2] =
+ /// a render pass rasterizes at the sample positions its descriptor sets, where its properties
+ /// hold them ([`Device::programmable_sample_positions_supported`](crate::Device::programmable_sample_positions_supported)).
+ pub const OPTIONAL_EXTENSIONS: &[&CStr] = &[
++    #[cfg(target_os = "android")]
++    ash::android::external_memory_android_hardware_buffer::NAME,
+     ash::khr::shader_maximal_reconvergence::NAME,
+     ash::khr::shader_subgroup_uniform_control_flow::NAME,
+     ash::khr::shader_quad_control::NAME,
+@@ -152,6 +154,15 @@ const _: () = {
  /// (`Capabilities::feedback_loop`).
  pub const ATTACHMENT_READ_EXTENSIONS: &[&CStr] = &[ash::ext::attachment_feedback_loop_layout::NAME];
  
@@ -620,7 +629,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
  /// The device extension of a sampler's border colour through a view's component mapping
  /// (`VK_EXT_border_color_swizzle`), after `VK_EXT_custom_border_color`, which it requires and of
  /// which no feature is enabled: device creation enables both, with the border swizzle's two
-@@ -441,6 +450,10 @@ pub struct Features {
+@@ -441,6 +452,10 @@ pub struct Features {
      /// and `VK_EXT_vertex_attribute_divisor` (the same structure): read and enabled only where the
      /// device lists one of them, and then only the step-rate feature.
      pub divisor: vk::PhysicalDeviceVertexAttributeDivisorFeaturesKHR<'static>,
@@ -631,7 +640,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
      /// `VkPhysicalDeviceBorderColorSwizzleFeaturesEXT`, of `VK_EXT_border_color_swizzle`: read
      /// where the device lists it, and enabled, both features, where it reports
      /// `borderColorSwizzleFromImage` ([`BORDER_SWIZZLE_EXTENSIONS`]).
-@@ -525,6 +538,9 @@ macro_rules! feature {
+@@ -525,6 +540,9 @@ macro_rules! feature {
      (@structure divisor) => {
          "VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR"
      };
@@ -641,7 +650,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
      (@structure border_swizzle) => {
          "VkPhysicalDeviceBorderColorSwizzleFeaturesEXT"
      };
-@@ -844,6 +860,13 @@ pub(crate) const PIXEL_INTERLOCK: &[Feature] =
+@@ -844,6 +862,13 @@ pub(crate) const PIXEL_INTERLOCK: &[Feature] =
  pub(crate) const BARYCENTRICS: &[Feature] =
      &[feature!(barycentric.fragment_shader_barycentric => FragmentShaderBarycentric)];
  
@@ -655,7 +664,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
  /// The features of `VK_EXT_border_color_swizzle` ([`BORDER_SWIZZLE_EXTENSIONS`]): enabled together
  /// where the device lists the extensions and reports `borderColorSwizzleFromImage` (Vulkan requires
  /// `borderColorSwizzle` of a device that lists it), and neither otherwise. No answer chooses a
-@@ -1180,6 +1203,12 @@ pub struct Capabilities {
+@@ -1180,6 +1205,12 @@ pub struct Capabilities {
      /// whose functions can read a texture take. Where it does not hold, a draw reads through a
      /// copy of the image, and every pass renders through a render pass object.
      pub feedback_loop: bool,
@@ -668,7 +677,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
      /// The features device creation enables: every one the floor requires, each of the optional,
      /// step-rate, min-LOD, fill-mode, alpha-to-one, quad-control, pixel-interlock, linear-attachment
      /// and fault-report ones the device reports, the attachment-read ones where
-@@ -1337,6 +1366,7 @@ unsafe fn query(
+@@ -1337,6 +1368,7 @@ unsafe fn query(
          let feedback_loop_listed = listed(ash::ext::attachment_feedback_loop_layout::NAME);
          let divisor_listed = listed(ash::khr::vertex_attribute_divisor::NAME)
              || listed(ash::ext::vertex_attribute_divisor::NAME);
@@ -676,7 +685,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
          let border_swizzle_listed = listed(ash::ext::border_color_swizzle::NAME);
          let linear_attachment_listed = listed(ash::nv::linear_color_attachment::NAME);
          let fault_listed = listed(ash::ext::device_fault::NAME);
-@@ -1361,6 +1391,7 @@ unsafe fn query(
+@@ -1361,6 +1393,7 @@ unsafe fn query(
              portability,
              feedback_loop,
              divisor,
@@ -684,7 +693,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
              border_swizzle,
              linear_attachment,
              fault,
-@@ -1403,6 +1434,9 @@ unsafe fn query(
+@@ -1403,6 +1436,9 @@ unsafe fn query(
          if divisor_listed {
              features = features.push_next(&mut *divisor);
          }
@@ -694,7 +703,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
          if border_swizzle_listed {
              features = features.push_next(&mut *border_swizzle);
          }
-@@ -1447,6 +1481,7 @@ unsafe fn query(
+@@ -1447,6 +1483,7 @@ unsafe fn query(
          portability.p_next = std::ptr::null_mut();
          feedback_loop.p_next = std::ptr::null_mut();
          divisor.p_next = std::ptr::null_mut();
@@ -702,7 +711,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
          border_swizzle.p_next = std::ptr::null_mut();
          linear_attachment.p_next = std::ptr::null_mut();
          fault.p_next = std::ptr::null_mut();
-@@ -1478,7 +1513,24 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1478,7 +1515,24 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          });
      }
      let mut missing = Vec::new();
@@ -728,7 +737,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
          if !device
              .extensions
              .iter()
-@@ -1497,7 +1549,19 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1497,7 +1551,19 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
      for feature in REQUIRED.iter().chain(portability) {
          if *(feature.field)(&mut reported) == vk::TRUE {
              *(feature.field)(&mut features) = vk::TRUE;
@@ -749,7 +758,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
              missing.push(Missing::Feature {
                  structure: feature.structure,
                  member: vulkan_name(feature.member),
-@@ -1563,6 +1627,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1563,6 +1629,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
              *(feature.field)(&mut features) = vk::TRUE;
          }
      }
@@ -763,7 +772,7 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..98a7f6f1b33ab2f9f64d03099982ec44
      let border_swizzle = BORDER_SWIZZLE_EXTENSIONS.iter().all(|&name| listed(name))
          && (BORDER_SWIZZLE.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
      if border_swizzle {
-@@ -1621,15 +1692,16 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+@@ -1621,15 +1694,16 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
          texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
          attachment_reads,
          feedback_loop,
@@ -1565,10 +1574,65 @@ index ac68cedef78b5f742e736ac7cd9c45f142593259..77c5bfa888998f0639e25aeb1d776356
  fn second_planes_are_colours_past_metal_s() {
      let ([colors, _, depth_stencil], _) =
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda680a3eabe6 100644
+index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..751565116187d6fa4a00a6112c318fbd73623729 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2258,6 +2258,18 @@ impl Device {
+@@ -714,6 +714,7 @@ pub(crate) struct Image {
+ 
+ /// A drawable's image's turn, between the consumer's acquires and presents.
+ struct Drawable {
++    foreign: bool,
+     turn: Mutex<Turn>,
+     /// The move home the last acquire owes starts in the present layout, which keeps the texels:
+     /// the acquire followed a committed present. Else it starts undefined, as a swapchain's new
+@@ -1133,7 +1134,9 @@ impl Image {
+         // done and nothing earlier needs waiting for.
+         let from_present = (self.drawable.as_ref())
+             .is_some_and(|drawable| drawable.from_present.load(Ordering::Relaxed));
++        let foreign = self.drawable.as_ref().is_some_and(|d| d.foreign);
+         let first = match from_present {
++            true if foreign => vk::ImageLayout::GENERAL,
+             true => vk::ImageLayout::PRESENT_SRC_KHR,
+             false => self.first,
+         };
+@@ -1143,6 +1146,8 @@ impl Image {
+             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+             .image(self.image)
+             .subresource_range(whole(self.aspects));
++        let barrier = if foreign { barrier.src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
++            .dst_queue_family_index(self.core.family) } else { barrier };
+         let Some(zero) = self.zero else {
+             let first = barrier
+                 .src_stage_mask(vk::PipelineStageFlags2::NONE)
+@@ -1968,6 +1973,19 @@ impl Device {
+         image: vk::Image,
+         swapchain: &vk::SwapchainCreateInfoKHR<'_>,
+     ) -> Result<Texture, Error> {
++        // SAFETY: the caller supplied a swapchain image.
++        unsafe { self.wrap_drawable(descriptor, index, image, swapchain, false) }
++    }
++
++    /// Wraps a host-owned image used for display. A foreign image is an Android
++    /// hardware buffer with GENERAL layout outside Vulkan and a compositor release
++    /// fence waited by the caller before every reacquire.
++    ///
++    /// # Safety
++    /// The image, memory and views must outlive every render. The supplied dimensions,
++    /// format and usages must describe the actual image on this device.
++    pub unsafe fn wrap_drawable(&self, descriptor: &TextureDescriptor, index: Option<u32>,
++        image: vk::Image, swapchain: &vk::SwapchainCreateInfoKHR<'_>, foreign: bool) -> Result<Texture, Error> {
+         let d = *descriptor;
+         let (shape, usage) = own_checks(&d)?;
+         let extent = swapchain.image_extent;
+@@ -2046,6 +2064,7 @@ impl Device {
+             imported: None,
+             zero: None,
+             drawable: Some(Drawable {
++                foreign,
+                 turn: Mutex::new(Turn::New),
+                 from_present: AtomicBool::new(false),
+             }),
+@@ -2258,6 +2277,18 @@ impl Device {
                  if let (Err(cause), Unplaced::Refuse) = (checked, unplaced) {
                      return Err(Error::Refused(Refusal::TextureNotInPlace { cause }));
                  }
@@ -1587,7 +1651,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda68
                  laid = checked.ok();
                  let named = Named {
                      buffer: Arc::clone(buffer.object()),
-@@ -4683,6 +4695,9 @@ enum Unplaced {
+@@ -4683,6 +4714,9 @@ enum Unplaced {
      /// It makes the counted copy, an image of its own ([`Form::Copied`]):
      /// [`Buffer::new_texture`].
      Copy,
@@ -1597,7 +1661,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda68
      /// It refuses ([`Refusal::TextureNotInPlace`]): [`Buffer::new_texture_in_place`].
      Refuse,
  }
-@@ -5278,6 +5293,13 @@ impl TextureInner {
+@@ -5278,6 +5312,13 @@ impl TextureInner {
              .map(|planes| &planes.plane)
      }
  
@@ -1611,7 +1675,27 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda68
      /// Whether a copy of its bytes moves its own image alone: every texture's but a two-plane
      /// YCbCr texture's, whose texels its two planes hold. A texture of a format with a second
      /// plane of its own moves its colour words alone, as Metal's copies do, over a surface too.
-@@ -8366,7 +8388,7 @@ impl Buffer {
+@@ -7568,15 +7609,16 @@ pub(crate) trait TextureObject {
+     /// operations order the presentation engine's reads (Vulkan's note on `VkPresentInfoKHR`).
+     fn present_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
+         let image = self.object().imaged();
++        let foreign = image.drawable.as_ref().is_some_and(|d| d.foreign);
+         vk::ImageMemoryBarrier2::default()
+             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+             .dst_stage_mask(vk::PipelineStageFlags2::NONE)
+             .dst_access_mask(vk::AccessFlags2::NONE)
+             .old_layout(image.home)
+-            .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .new_layout(if foreign { vk::ImageLayout::GENERAL } else { vk::ImageLayout::PRESENT_SRC_KHR })
++            .src_queue_family_index(if foreign { image.core.family } else { vk::QUEUE_FAMILY_IGNORED })
++            .dst_queue_family_index(if foreign { vk::QUEUE_FAMILY_FOREIGN_EXT } else { vk::QUEUE_FAMILY_IGNORED })
+             .image(image.image)
+             .subresource_range(whole(image.aspects))
+     }
+@@ -8366,7 +8408,7 @@ impl Buffer {
          if !device.core().translator.profile().second_planes() {
              return planes_gap(YCbCrPlanesGap::SecondPlaneArray);
          }
@@ -1620,7 +1704,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda68
              return planes_gap(YCbCrPlanesGap::RenderTarget);
          }
          if d.usage.contains(TextureUsage::SHADER_WRITE) {
-@@ -8385,7 +8407,7 @@ impl Buffer {
+@@ -8385,7 +8427,7 @@ impl Buffer {
              }));
          }
          let word = TextureWord::of_ycbcr(pf, d.swizzle, range, matrix).ok_or_else(gap)?;
@@ -1629,7 +1713,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda68
          let chroma = TextureDescriptor {
              pixel_format: chroma,
              width: d.width.div_ceil(1 + u32::from(halved[0])),
-@@ -8393,7 +8415,13 @@ impl Buffer {
+@@ -8393,7 +8435,13 @@ impl Buffer {
              usage: read,
              ..d
          };

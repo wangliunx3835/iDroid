@@ -95,6 +95,7 @@ final class Gpu {
             configureHost(b, dir, c);
             if (isK60Ultra()) {
                 b.environment().put("PRISMGUEST_RETAIN_GPU_FRAME", "1");
+                b.environment().put("PRISMGUEST_NATIVE_PANEL", "1");
                 b.environment().put("REIMS_VGPU_WINDOW_REFRESH_RATE", String.valueOf(targetRefresh(c)));
                 b.environment().put("PRISMGUEST_DEVICE_LOST_FILE", new File(home, DEVICE_LOST_FILE).getPath());
                 b.environment().put("PRISMGUEST_SPLIT_MIXED_ENCODERS", "1");

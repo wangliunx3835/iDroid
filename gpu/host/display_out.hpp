@@ -87,6 +87,28 @@ class DisplayOut {
     }
   }
 
+  // A direct renderer owns its Vulkan images. Each Android lease pins the gralloc
+  // allocation until the compositor's release fence signals, including across layer recreation.
+  int buffer_busy(AHardwareBuffer* buffer) {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (orphaned_.erase(buffer)) return -1;
+    if (latest_ && latest_->hardware == buffer) return true;
+    for (const auto& item : held_) if (item.second->hardware == buffer) return true;
+    return false;
+  }
+  void submit_buffer(AHardwareBuffer* buffer) {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (!direct_seen_) {
+      direct_seen_ = true;
+      say_("native panel: first completed Vulkan draw handed to Android as its original hardware buffer");
+    }
+    auto frame = std::make_shared<Frame>(buffer);
+    ++drawn_;
+    drawn_changed_.notify_all();
+    latest_ = frame;
+    if (native_ && link_ >= 0 && showing_) deliver(frame);
+  }
+
   // How many pictures the library has drawn into the window so far.
   uint64_t drawn() {
     std::lock_guard<std::mutex> hold(lock_);
@@ -106,7 +128,7 @@ class DisplayOut {
   }
 
  private:
-  static constexpr int32_t kImages = 5;
+  static constexpr int32_t kImages = 8;
 
   static double now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -137,18 +159,23 @@ class DisplayOut {
 
   struct Frame {
     Frame(AImage* image, int fence) : image(image), fence(fence) {}
+    explicit Frame(AHardwareBuffer* buffer) : image(nullptr), fence(-1), hardware(buffer) {
+      AHardwareBuffer_acquire(hardware);
+    }
     ~Frame() {
-      if (fence >= 0) AImage_deleteAsync(image, fence);
+      if (hardware) AHardwareBuffer_release(hardware);
+      else if (fence >= 0) AImage_deleteAsync(image, fence);
       else AImage_delete(image);
     }
     AImage* image;
     int fence;
+    AHardwareBuffer* hardware = nullptr;
   };
 
   // Keep the same image lease for every layer displaying it, including a recreated layer.
   void deliver(const std::shared_ptr<Frame>& frame) {
-    AHardwareBuffer* buffer = nullptr;
-    if (AImage_getHardwareBuffer(frame->image, &buffer) != AMEDIA_OK || !buffer) return;
+    AHardwareBuffer* buffer = frame->hardware;
+    if (!buffer && (AImage_getHardwareBuffer(frame->image, &buffer) != AMEDIA_OK || !buffer)) return;
     const int fence = frame->fence;
     uint64_t id = 0;
     AHardwareBuffer_getId(buffer, &id);
@@ -205,6 +232,7 @@ class DisplayOut {
   }
 
   void forget_link() {  // lock_ held
+    for (const auto& lease : held_) if (auto* b = lease.second->hardware) orphaned_.insert(b);
     held_.clear();
     sent_.clear();
     showing_ = false;
@@ -298,6 +326,8 @@ class DisplayOut {
   std::set<uint64_t> sent_;          // the buffers this link's app knows
   bool retain_ = false, acquire_pending_ = false, native_ = true;
   std::shared_ptr<Frame> latest_;
+  bool direct_seen_ = false;
+  std::set<AHardwareBuffer*> orphaned_;
   std::map<uint32_t, std::shared_ptr<Frame>> held_;  // the frames the app has, by sequence
   uint32_t seq_ = 0;
   double since_ = 0;

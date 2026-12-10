@@ -138,3 +138,38 @@ func TestRestoreInstalledDesktop(t *testing.T) {
 		t.Fatal("overwrote invalid cache")
 	}
 }
+
+func TestWallpaperTasksAcrossUserDomains(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	mobile := filepath.Join(root, "private/var/db/com.apple.xpc.launchd/disabled.501.plist")
+	for _, p := range []string{cache, mobile} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := map[string]any{"Label": "com.apple.activity.source", "MachServices": map[string]any{"registered": true},
+		"LaunchEvents": map[string]any{"com.apple.xpc.activity": map[string]any{"com.apple.PosterBoard.populate": map[string]any{"Priority": "Maintenance"}, "unrelated.activity": true}}}
+	for p, v := range map[string]map[string]any{
+		cache + ".orig": {"LaunchDaemons": map[string]any{"source": original, "duet": map[string]any{"Label": "com.apple.coreduetd", "MachServices": map[string]any{"duet": true}, "KeepAlive": true}}},
+		cache:           {"LaunchDaemons": map[string]any{"source": map[string]any{"Label": "com.apple.activity.source", "LaunchEvents": map[string]any{"com.apple.xpc.activity": map[string]any{"existing": true}}}}},
+		mobile:          {"com.apple.coreduetd": true, "custom.user.service": true},
+	} {
+		if err := writePlist(p, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := restoreDesktopJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	doc, _, _ := desktopPlist(cache)
+	jobs := doc["LaunchDaemons"].(map[string]any)
+	actual := jobs["source"].(map[string]any)["LaunchEvents"].(map[string]any)["com.apple.xpc.activity"].(map[string]any)
+	if len(actual) != 2 || actual["existing"] != true || actual["com.apple.PosterBoard.populate"] == nil || jobs["duet"].(map[string]any)["KeepAlive"] != nil {
+		t.Fatal(jobs)
+	}
+	d, _, _ := desktopPlist(mobile)
+	if len(d) != 1 || d["custom.user.service"] != true {
+		t.Fatal(d)
+	}
+}

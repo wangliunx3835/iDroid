@@ -975,6 +975,7 @@ struct Swap {
   uint32_t surface = 0;
   iosurface::Props source_layout{};
   void* source_base = nullptr;  // held between SwapEnd and presentation on the offscreen path
+  bool source_fenced = false;
   std::vector<SwapEvent> waits, signals;
   uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
   bool blank = false;      // no swap: the panel is turned off, and shows no surface
@@ -1079,7 +1080,7 @@ void* show_swaps(void*) {
       static uint64_t last_report = 0;
       bool published = false;
       const bool direct = ready && swap.source_base &&
-          gpu::present_surface(swap.surface, &copied, !swap.waits.empty());
+          gpu::present_surface(swap.surface, &copied, swap.source_fenced);
       if (direct) {
         g_front_on_host.store(true);
         if (++hardware == 1) logf("panel: presenting completed GPU swaps as native hardware buffers");
@@ -1110,7 +1111,7 @@ void* show_swaps(void*) {
       }
       // Even a dropped frame has no display reader of its source. The last
       // successfully captured frame remains available when Android reconnects.
-      if (!ready) {
+      if (!published) {
         for (const SwapEvent& e : swap.signals) gpu::event_signal(e.name, e.value);
         continue;  // the previous image is still on screen
       }
@@ -2060,6 +2061,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           swap.id = ids[0];
           for (int l = 1; l <= 4 && !swap.surface; ++l) swap.surface = ids[l];
           if (inband.size() >= 0x2d0) {
+            unsigned layers = 0, producer_ports = 0;
+            for (int l = 1; l <= 4; ++l) if (ids[l]) ++layers;
             for (int slot = 0; slot < 5; ++slot) {
               uint32_t ports[2];
               uint64_t values[2];
@@ -2067,9 +2070,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               memcpy(&ports[1], inband.data() + 0x2bc + 4 * slot, 4);
               memcpy(&values[0], inband.data() + 0x50 + 8 * slot, 8);
               memcpy(&values[1], inband.data() + 0x78 + 8 * slot, 8);
+              if (ports[0]) ++producer_ports;
               if (uint64_t name = swap_event_name(ports[0])) swap.waits.push_back({name, values[0]});
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
+            swap.source_fenced = layers == 1 && producer_ports == 1 && swap.waits.size() == 1 && swap.waits[0].value > 0;
           }
           swap_end(std::move(swap));
         }
