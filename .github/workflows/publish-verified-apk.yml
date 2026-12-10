@@ -1,0 +1,44 @@
+name: Publish verified PrismGuest K60U test APK
+on:
+  push:
+    branches: ['publish/prismguest-0.1.1-k60u']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.repository == 'wangliunx3835/iDroid' && github.ref == 'refs/heads/publish/prismguest-0.1.1-k60u'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      APK: PrismGuest-0.1.1-K60U.apk
+      TAG: prismguest-0.1.1-k60u
+      SOURCE: abebc179ac0976fa070361aaa2d43fa2c9cecfd2
+      APK_SHA256: ab1fb420861f88eab9d8b00d220202c0459409c7deb11155422416bb259939cb
+    steps:
+      - name: Assemble and check the signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          for blob in 5c27704ff9a0dda27a1a993ca7761fbeecab39c6 9cf19ccca91e16083cf994033b149ee0b0eebbf3; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/git/blobs/$blob" >> "$APK"
+          done
+          printf '%s  %s\n' "$APK_SHA256" "$APK" > "$APK.sha256"
+          sha256sum --check "$APK.sha256"
+      - name: Publish and verify the release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" "$APK" "$APK.sha256" --target "$SOURCE" --prerelease \
+              --title 'PrismGuest 0.1.1 · Redmi K60 至尊版测试版' \
+              --notes '独立包名 dev.prismguest.panel。本版修复图标共享存储写入和安装服务身份恢复。K60 至尊版由 Android GPU 处理最终颜色转换和缩放，iOS 桌面仍由 CPU 绘制。已通过 ARM64 模拟回归，实机图标和帧率待验证。'
+          fi
+          mkdir verify
+          gh release download "$TAG" --pattern "$APK" --dir verify
+          cd verify
+          sha256sum --check "../$APK.sha256"
