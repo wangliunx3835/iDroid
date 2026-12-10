@@ -496,7 +496,7 @@ class Host {
           break;
         case gpulink::kPresent:
           rp.scalars_out = 1;
-          rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0]);
+          rp.result = present(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0, &rp.out[0]);
           break;
         case gpulink::kSurfaceRam:
           if (!surfaces_in_place_) {
@@ -2504,9 +2504,37 @@ class Host {
   // from here on), so the display needs the surface no more. Presents come one at a time (the
   // swaps' thread of the compositor's process), each after the picture of the one before, so an
   // image that comes after this present's post is this present's.
-  int32_t present(uint32_t surface, uint64_t* copied) {
+  int32_t present(int fd, uint32_t surface, bool producer_ready, uint64_t* copied) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
+    if (getenv("PRISMGUEST_RETAIN_GPU_FRAME") && display_out_->showing()) {
+      // Pair the display reply to this exact transaction. It retires the preceding surface.
+      // Do not treat an arbitrary ImageReader callback as permission to reuse this surface.
+      if (!surface) display_out_->select_native(false);
+      std::vector<uint8_t> message;
+      {
+        std::lock_guard<std::mutex> hold(present_lock_);
+        message = make_present(surface, producer_ready);
+      }
+      std::vector<uint8_t> reply;
+      display_out_->note_presented();
+      auto report = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      const auto result = post(std::move(message), RGFX_EVT_COMPLETE, &reply, nullptr, [&] {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= report) {
+          say("display: waiting for exact present of surface %u (producer ready %d)", surface, producer_ready);
+          report = now + std::chrono::seconds(5);
+        }
+        return peer_gone(fd);
+      });
+      if (result != kIOReturnSuccess) return result;
+      if (status_of(reply) == RGFX_STATUS_OK) {
+        if (surface) display_out_->select_native(true);
+        return kIOReturnSuccess;
+      }
+      display_out_->select_native(false);
+      return kIOReturnUnsupported;
+    }
     if (surface == 0 || !display_out_->showing()) {
       present_none(surface == 0 ? nullptr : "the app shows nothing");
       return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
@@ -2535,7 +2563,7 @@ class Host {
     return true;
   }
 
-  void post_present(uint32_t surface) {  // present_lock_ held
+  std::vector<uint8_t> make_present(uint32_t surface, bool producer_ready) {  // present_lock_ held
     struct {
       RgfxPresentSurface show;
       RgfxPresentSurfaceGen gen;
@@ -2543,6 +2571,7 @@ class Host {
     static_assert(offsetof(decltype(message), gen) == RGFX_PRESENT_SURFACE_GEN_OFFSET, "the generation follows");
     message.show.header.type = RGFX_CMD_PRESENT_SURFACE;
     message.show.iosurface_id = surface;
+    message.show.flags = surface && producer_ready ? RGFX_PRESENT_PRODUCER_READY : 0;
     message.show.transaction_id = ++present_ids_;
     // A surface in place is shown as of its CPU generation: the device reads its pages first
     // where a CPU wrote them since it last did.
@@ -2557,6 +2586,11 @@ class Host {
     }
     std::vector<uint8_t> bytes(cached ? sizeof message : sizeof message.show);
     memcpy(bytes.data(), &message, bytes.size());
+    return bytes;
+  }
+
+  void post_present(uint32_t surface) {  // present_lock_ held
+    auto bytes = make_present(surface, false);
     uint64_t seqno = 0;
     post(std::move(bytes), 0, nullptr, &seqno, [] { return false; });
     presents_[seqno] = surface;

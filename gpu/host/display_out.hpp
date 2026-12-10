@@ -68,7 +68,23 @@ class DisplayOut {
   // Whether the app shows what is presented now.
   bool showing() {
     std::lock_guard<std::mutex> hold(lock_);
-    return link_ >= 0 && (showing_ || (retain_ && latest_));
+    return retain_ || (link_ >= 0 && showing_);
+  }
+
+  // A CPU-only boot surface uses the existing panel link. Hide the native layer
+  // before publishing it; the next native frame makes the layer visible again.
+  void select_native(bool native) {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (native_ == native) return;
+    native_ = native;
+    if (native && link_ >= 0 && showing_ && latest_) deliver(latest_);
+    if (!native) {
+      latest_.reset();
+      if (link_ >= 0) {
+        DisplayPacket p = {kDisplayRaw, 0, 0, 0, 0};
+        send(link_, &p, sizeof p, MSG_NOSIGNAL);
+      }
+    }
   }
 
   // How many pictures the library has drawn into the window so far.
@@ -115,9 +131,8 @@ class DisplayOut {
     ++drawn_;
     drawn_changed_.notify_all();
     auto frame = std::make_shared<Frame>(image, fence);
-    if (link_ < 0) return;
     if (retain_) latest_ = frame;
-    if (showing_) deliver(frame);
+    if (native_ && link_ >= 0 && showing_) deliver(frame);
   }
 
   struct Frame {
@@ -190,7 +205,6 @@ class DisplayOut {
   }
 
   void forget_link() {  // lock_ held
-    latest_.reset();
     held_.clear();
     sent_.clear();
     showing_ = false;
@@ -243,7 +257,7 @@ class DisplayOut {
           showing_ = showing;
           // A stationary desktop may never submit another swap. A "showing" message also
           // denotes a replacement surface when both old and new layers exist at the handoff.
-          if (showing && latest_) {
+          if (showing && native_ && latest_) {
             deliver(latest_);
             say_("the display: replayed the latest GPU frame on the new layer");
           }
@@ -282,7 +296,7 @@ class DisplayOut {
   int link_ = -1;
   bool showing_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows
-  bool retain_ = false, acquire_pending_ = false;
+  bool retain_ = false, acquire_pending_ = false, native_ = true;
   std::shared_ptr<Frame> latest_;
   std::map<uint32_t, std::shared_ptr<Frame>> held_;  // the frames the app has, by sequence
   uint32_t seq_ = 0;

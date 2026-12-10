@@ -534,11 +534,26 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    private long gestureNumber;
+    private long gestureNumber, gestureDownNs, gestureUpNs;
+    private static String latchedSince(long from, long to) {
+        if (!Gpu.isK60Ultra() || !DisplayLink.LOADED || from <= 0 || to <= from) return "";
+        long[] a = DisplayLink.latchHistory();
+        int count = 0;
+        long first = 0, last = 0;
+        for (int i = 2; i < a.length; ++i) {
+            if (a[i] < from || a[i] > to) continue;
+            if (count++ == 0) first = a[i];
+            last = a[i];
+        }
+        return String.format(java.util.Locale.ROOT, " windowMs=%.1f visibleLatches=%d firstMs=%.1f lastMs=%.1f",
+                (to-from)/1e6, count, count == 0 ? -1.0 : (first-from)/1e6,
+                count == 0 ? -1.0 : (last-from)/1e6);
+    }
     private final Runnable reportTouchFrames = () -> {
         synchronized (lock) {
             android.util.Log.i("PrismGuest", "panel gesture " + gestureNumber
-                    + " after 2s: frames=" + (linkFrames + DisplayLink.frames()) + " connected=" + connected);
+                    + " after 2s: frames=" + (linkFrames + DisplayLink.frames()) + " connected=" + connected
+                    + latchedSince(gestureUpNs, System.nanoTime()));
         }
     };
 
@@ -546,6 +561,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;
         int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) gestureDownNs = System.nanoTime();
         synchronized (lock) {
             if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
                 if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
@@ -600,8 +616,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     if (action == MotionEvent.ACTION_UP) {
                         synchronized (lock) {
                             ++gestureNumber;
+                            gestureUpNs = System.nanoTime();
                             android.util.Log.i("PrismGuest", "panel gesture " + gestureNumber
-                                    + " released: frames=" + (linkFrames + DisplayLink.frames()));
+                                    + " released: frames=" + (linkFrames + DisplayLink.frames())
+                                    + latchedSince(gestureDownNs, gestureUpNs));
                         }
                         removeCallbacks(reportTouchFrames);
                         postDelayed(reportTouchFrames, 2000);

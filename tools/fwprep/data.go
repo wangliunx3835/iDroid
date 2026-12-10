@@ -325,7 +325,10 @@ func gpuDisplay(root string) error {
 	if err := setPanelFramebuffer(root); err != nil {
 		return err
 	}
-	return restoreDesktopJobs(root)
+	if err := restoreDesktopJobs(root); err != nil {
+		return err
+	}
+	return posterStores(root, true, os.Stdout)
 }
 
 func setPanelFramebuffer(root string) error {

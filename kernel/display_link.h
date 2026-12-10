@@ -32,6 +32,7 @@
 
 enum {
   kDisplayBuffer = 0x46424449,    // 'IDBF'
+  kDisplayRaw = 0x57524449,       // switch to the panel link until another native frame arrives
   kDisplayFrame = 0x52464449,     // 'IDFR'
   kDisplayReleased = 0x4c524449,  // 'IDRL'
   kDisplayShowing = 0x48534449,   // 'IDSH'

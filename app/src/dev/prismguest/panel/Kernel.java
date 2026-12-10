@@ -62,12 +62,10 @@ final class Kernel {
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
         java.util.List<String> gpuArgs = Gpu.start(c, home);
         cmd.addAll(gpuArgs);
-        if (gpuArgs.isEmpty() && Gpu.isK60Ultra()) {
-            if (!new File(home, "no-gpu").exists())
-                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                        android.widget.Toast.makeText(c, R.string.gpu_k60_refused, android.widget.Toast.LENGTH_LONG).show());
-            cmd.add("--refresh");
-            cmd.add("30");
+        if (gpuArgs.isEmpty() && Gpu.isK60Ultra() && !new File(home, "no-gpu").exists()) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                    android.widget.Toast.makeText(c, R.string.gpu_k60_refused, android.widget.Toast.LENGTH_LONG).show());
+            return State.FAILED;
         }
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));

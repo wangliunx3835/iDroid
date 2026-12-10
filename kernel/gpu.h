@@ -82,7 +82,7 @@ void event_signal(uint64_t name, uint64_t value);
 // link, kernel/display_link.h). False where the host shows nothing now. `*copied` (where
 // asked for): the picture is in the display's own buffer, and the surface may be drawn into
 // again though it is what the screen shows.
-bool present_surface(uint32_t surface, bool* copied = nullptr);
+bool present_surface(uint32_t surface, bool* copied = nullptr, bool producer_ready = false);
 
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //

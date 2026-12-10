@@ -114,7 +114,7 @@
     <string name="ipa_no_ios">请先在 PrismGuest 中完成 iOS 的设置。</string>
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
-    <string name="gpu_k60_refused">K60 至尊版未能启用 Metal 硬件绘制，本次使用软件绘制。请查看 gpu-host.log 和 gpu-raster.log。</string>
+    <string name="gpu_k60_refused">K60 至尊版未能启用 Metal 硬件绘制，本次启动已停止。请查看 gpu-host.log 和 gpu-raster.log。</string>
 
     <string name="local_open">打开本地 IPSW</string>
     <string name="local_install">正在从本地 IPSW 准备系统</string>

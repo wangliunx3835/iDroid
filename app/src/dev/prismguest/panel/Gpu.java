@@ -79,15 +79,14 @@ final class Gpu {
                 }
             }
             installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
-            // K60U reads the completed Metal framebuffer through the panel link. The Android
-            // window belongs to HWUI; the guest Vulkan queue never presents to a swapchain.
+            // The GPU draws into the image reader. Android receives the hardware buffer and its fence.
             // For debugging, a file gpu-host.args beside the root, one argument a line: the
             // host's options in place of -v (--trace: a line for each command buffer).
             List<String> cmd = new ArrayList<>();
             cmd.add(host.getPath());
             List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
             if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
-            if (!isK60Ultra()) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
+            Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
             cmd.add(SOCKET);
             ProcessBuilder b = new ProcessBuilder(cmd)
                     .directory(dir)
@@ -95,6 +94,8 @@ final class Gpu {
                     .redirectOutput(log);
             configureHost(b, dir, c);
             if (isK60Ultra()) {
+                b.environment().put("PRISMGUEST_RETAIN_GPU_FRAME", "1");
+                b.environment().put("REIMS_VGPU_WINDOW_REFRESH_RATE", String.valueOf(targetRefresh(c)));
                 b.environment().put("PRISMGUEST_DEVICE_LOST_FILE", new File(home, DEVICE_LOST_FILE).getPath());
                 b.environment().put("PRISMGUEST_SPLIT_MIXED_ENCODERS", "1");
             }
@@ -209,14 +210,25 @@ final class Gpu {
             // The display link presents a single-plane BGRA target.
             Collections.addAll(o, "--guest-env", "CA_DISABLE_LUMA_BOOST=1",
                     "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
-            return o;
+            if (XIAOMI_O1 && !isK60Ultra()) return o;
         }
+        Collections.addAll(o, "--refresh", String.valueOf(targetRefresh(c)));
+        return o;
+    }
+
+    static int targetRefresh(Context c) {
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
-        if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
-        if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
-        return o;
+        if (d == null) return 60;
+        Display.Mode current = d.getMode();
+        for (Display.Mode m : d.getSupportedModes()) {
+            if (isK60Ultra() && (m.getPhysicalWidth() != current.getPhysicalWidth()
+                    || m.getPhysicalHeight() != current.getPhysicalHeight())) continue;
+            fastest = Math.max(fastest, m.getRefreshRate());
+        }
+        int hz = Math.round(fastest > 0 ? fastest : current.getRefreshRate());
+        return isK60Ultra() ? Math.min(120, hz) : Math.max(60, hz);
     }
 
     /** The bundle's files out of the package into `to`, where they differ. */

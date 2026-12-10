@@ -50,6 +50,25 @@ final class LogShare {
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
             text(out, "desktop-processes.txt", desktopProcesses());
+            if (Gpu.isK60Ultra()) {
+                text(out, "display-timing.txt", displayTiming(c));
+                File status = new File(c.getCacheDir(), "poster-status.txt");
+                Process p = null;
+                try {
+                    p = new ProcessBuilder(new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so").getPath(),
+                            "poster-status", new File(home, "root").getPath())
+                            .redirectErrorStream(true).redirectOutput(status).start();
+                    if (p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS))
+                        tail(out, "poster-status.txt", status, 65536);
+                } catch (IOException e) {
+                    android.util.Log.w("PrismGuest", "Could not read wallpaper status", e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    if (p != null && p.isAlive()) p.destroyForcibly();
+                    status.delete();
+                }
+            }
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
@@ -98,6 +117,25 @@ final class LogShare {
             s.append('\n');
         }
         return s.toString();
+    }
+
+    private static String displayTiming(Context c) {
+        android.view.Display d = c.getSystemService(android.hardware.display.DisplayManager.class)
+                .getDisplay(android.view.Display.DEFAULT_DISPLAY);
+        StringBuilder s = new StringBuilder();
+        if (d != null) s.append("Android active mode ").append(d.getMode()).append(" app refresh ")
+                .append(d.getRefreshRate()).append(" Hz at collection\n");
+        if (!DisplayLink.LOADED) return s.append("Hardware buffer display unavailable\n").toString();
+        long[] a = DisplayLink.latchHistory();
+        s.append("GPU layer target ").append(a[1]).append(" Hz; visible distinct latch timestamps ")
+                .append(a[0]).append("\nSurfaceFlinger latch intervals (ms, recent visible layer):");
+        for (int i = 3; i < a.length; ++i)
+            s.append(String.format(Locale.ROOT, " %.2f", (a[i] - a[i-1]) / 1e6));
+        if (a.length > 3) s.append(String.format(Locale.ROOT, "\nWindow %.2f fps over %.2f s",
+                (a.length - 3) * 1e9 / (a[a.length-1] - a[2]), (a[a.length-1] - a[2]) / 1e9));
+        if (a.length > 2) s.append(String.format(Locale.ROOT, "\nAge of latest latch %.1f ms",
+                (System.nanoTime() - a[a.length-1]) / 1e6));
+        return s.append('\n').toString();
     }
 
     // Capture live guest waits before logcat and file collection. Read only this app's

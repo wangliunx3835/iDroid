@@ -195,11 +195,61 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
 +
  #[cfg(test)]
  mod tests;
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index c2b8c45fa4646e6f8edebf9b4a58beb7200c624e..84229114b28571c2b23ec0448c54cf13eee53940 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -3192,6 +3192,8 @@
+ // `iosurface_id` is refused [`RGFX_STATUS_INVALID_ARGUMENT`].
+ #define RGFX_PRESENT_KEEP (1 << 0)
+ 
++#define RGFX_PRESENT_PRODUCER_READY (1 << 16)
++
+ // Where a `PRESENT_SURFACE` message's [`RgfxPresentSurfaceGen`] starts: right after its
+ // [`RgfxPresentSurface`]. A message whose `size` is at least
+ // `RGFX_PRESENT_SURFACE_GEN_OFFSET + size_of::<RgfxPresentSurfaceGen>()` carries it.
+diff --git a/crates/reims-vgpu-graphics/src/control.rs b/crates/reims-vgpu-graphics/src/control.rs
+index 9fabf22f117fcd9850e0b8c86c570096ed1f4671..2cc30aaf590792bf90a32541dc38673820cf35a0 100644
+--- a/crates/reims-vgpu-graphics/src/control.rs
++++ b/crates/reims-vgpu-graphics/src/control.rs
+@@ -625,7 +625,8 @@ fn present(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> {
+     let status = match read::<RgfxPresentSurface>(message) {
+         // A bit the wire does not name, or a kept present that names a surface.
+         Some(command)
+-            if command.flags & !RGFX_PRESENT_KEEP != 0
++            if command.flags & !(RGFX_PRESENT_KEEP | RGFX_PRESENT_PRODUCER_READY) != 0
++                || (command.flags & RGFX_PRESENT_PRODUCER_READY != 0 && command.iosurface_id == 0)
+                 || (command.flags & RGFX_PRESENT_KEEP != 0 && command.iosurface_id != 0) =>
+         {
+             RGFX_STATUS_INVALID_ARGUMENT
+@@ -715,7 +716,8 @@ fn present_surface(
+         command.iosurface_id,
+         command.display
+     );
+-    shared.host.present_surface(
++    shared.host.present_display_surface(
++        command.flags & RGFX_PRESENT_PRODUCER_READY != 0,
+         command.display,
+         command.iosurface_id,
+         generation,
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
-index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..7f1397d42cd376dcf5a3d50d751f3431db6b1f80 100644
+index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..afe620f645c0dee41fa3da33ca8150bde6f08f22 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
 +++ b/crates/reims-vgpu-graphics/src/device.rs
-@@ -2607,7 +2607,7 @@ impl Device {
+@@ -942,6 +942,12 @@ pub trait Host: Send + Sync + 'static {
+         });
+     }
+ 
++    /// A present issued by a bridge that may already hold a signalled producer fence.
++    fn present_display_surface(&self, _producer_ready: bool, display: u32, iosurface_id: u32,
++                               generation: Option<u64>, answer: PresentAnswer) {
++        self.present_surface(display, iosurface_id, generation, answer);
++    }
++
+     /// A present that keeps what display `display` shows (`PRESENT_SURFACE` with
+     /// [`RGFX_PRESENT_KEEP`]), on the presents' lane, in ring order: the colour staged for it since
+     /// its last present ([`Host::display_color`]) applies as the display shows it, and `answer` is
+@@ -2607,7 +2613,7 @@ impl Device {
  
      /// Sets how long [`Self::quiesce`] waits for the device's work under way, in place of 5 s: for
      /// the tests of a route that waits for the host's lock, which run on Linux.
@@ -359,6 +409,20 @@ index aadf00c2fdbc816399b1b4286fcff9bedcbe7d3e..55e90e70f39e7968dbe1984f4d4f00e0
      {
          None
      }
+diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
+index cc16c4ea2801f7062ad604f5d1c9af48d0bd31a2..884c41efa2277db1ff54cb1088ca54e0214f839d 100644
+--- a/crates/reims-vgpu-graphics/src/wire.rs
++++ b/crates/reims-vgpu-graphics/src/wire.rs
+@@ -2165,6 +2165,9 @@ pub struct RgfxPresentSurface {
+ /// and is answered as any present is, once the display shows it. One with a nonzero
+ /// `iosurface_id` is refused [`RGFX_STATUS_INVALID_ARGUMENT`].
+ pub const RGFX_PRESENT_KEEP: u32 = 1 << 0;
++/// The display bridge has already waited for this swap's producer event. Writers committed
++/// after it may be waiting on the display to release the preceding frame.
++pub const RGFX_PRESENT_PRODUCER_READY: u32 = 1 << 16;
+ 
+ /// Where a `PRESENT_SURFACE` message's [`RgfxPresentSurfaceGen`] starts: right after its
+ /// [`RgfxPresentSurface`]. A message whose `size` is at least
 diff --git a/crates/reims-vgpu-video/Cargo.toml b/crates/reims-vgpu-video/Cargo.toml
 index ce99a94693fa73ccb6efb562838a09b981340960..f939cfbc82d3108822020a2f25ce891504d810d7 100644
 --- a/crates/reims-vgpu-video/Cargo.toml
@@ -2398,10 +2462,10 @@ index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb5109631
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f704147f5
+index 0000000000000000000000000000000000000000..c607606aedc96be1708a87f91dfe0da8875d5d24
 --- /dev/null
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,355 @@
 +//! The window on Android: the host's own `ANativeWindow`, which a display is drawn into through
 +//! a Vulkan swapchain over it.
 +//!
@@ -2745,13 +2809,14 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +/// pixel a point, at [`REFRESH_HZ`]; none where the host gave no window.
 +pub(crate) fn host_screens() -> Vec<HostScreen> {
 +    let pixels = GIVEN.lock().pixels;
++    let hz = crate::env::settings().refresh_mhz.map_or(REFRESH_HZ, |mhz| f64::from(mhz) / 1000.0);
 +    pixels
 +        .map(|pixels| HostScreen {
 +            id: 0,
 +            pixels,
 +            scale: 1.0,
-+            refresh_hz: REFRESH_HZ,
-+            rates_hz: vec![REFRESH_HZ],
++            refresh_hz: hz,
++            rates_hz: vec![hz],
 +        })
 +        .into_iter()
 +        .collect()
@@ -2770,7 +2835,7 @@ index af1fd2c36d254be7fd19ad4191bd177f13df541b..22c6b22ef6065cb06ad24eb69f7365c4
  )]
  pub(crate) fn none(why: &str) {
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e746bd12a 100644
+index 323eae85200036f6aad97056e62fc5b401729ee7..97ca25494db9457da29054b124556224b1e5b5db 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
 @@ -188,16 +188,16 @@ mod compile;
@@ -2811,6 +2876,47 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e
  }
  
  /// A graphics device's callbacks. `raise_interrupt` is called on the thread that posts the event
+@@ -5605,6 +5605,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+         &self,
+         display: usize,
+         iosurface_id: u32,
++        producer_ready: bool,
+         generation: Option<u64>,
+         answer: PresentAnswer,
+     ) {
+@@ -5662,7 +5663,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                     Some(shown),
+                     color,
+                     answer,
+-                    writers,
++                    if producer_ready { Vec::new() } else { writers },
+                     fill,
+                 );
+             }
+@@ -5818,8 +5819,13 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
+         slow_answers::slow(kind, took_ns);
+     }
+ 
+-    fn present_surface(
++    fn present_surface(&self, display: u32, iosurface_id: u32, generation: Option<u64>, answer: PresentAnswer) {
++        self.present_display_surface(false, display, iosurface_id, generation, answer);
++    }
++
++    fn present_display_surface(
+         &self,
++        producer_ready: bool,
+         display: u32,
+         iosurface_id: u32,
+         generation: Option<u64>,
+@@ -5827,7 +5833,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
+     ) {
+         stepped(|| {
+             self.control
+-                .present_surface(display as usize, iosurface_id, generation, answer);
++                .present_surface(display as usize, iosurface_id, producer_ready, generation, answer);
+         });
+     }
+ 
 diff --git a/crates/reims-vgpu/src/graphics/av1.rs b/crates/reims-vgpu/src/graphics/av1.rs
 index 460a0aca8ea4e63df687d256f2da91ae5a4093ab..ebd8d332931d4366ad3a124516f5d06dcb2f2bb9 100644
 --- a/crates/reims-vgpu/src/graphics/av1.rs
@@ -3473,10 +3579,32 @@ index a5f38b6bf658d2dbb3dcc662df81c909f36a4cdd..8f16665ac3249055463bc3a106e4c130
          self.fail_passes += 1;
      }
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
-index 0e957b8474d4d15ce244dc55b2591fca38060d11..3073613d94e643f77f0b3eaaf1e1ffecbab79288 100644
+index 0e957b8474d4d15ce244dc55b2591fca38060d11..36615ed692e9b75aee366e1b3b3ec0b123ecbd8e 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
 +++ b/crates/reims-vgpu/src/graphics/tests.rs
-@@ -10727,7 +10727,7 @@ fn doorbell_asks_is_offered_only_where_the_host_routes_doorbells_on_linux() {
+@@ -9736,6 +9736,21 @@ fn surface_and_queue(device: &GraphicsDevice<FakePlatform>) -> (Guest, QueueRing
+     (guest, ring)
+ }
+ 
++/// Once the display bridge has waited for the producer event, a later writer may
++/// already be waiting for the previous swap to retire. This present must reach the window.
++#[test]
++fn fenced_present_does_not_wait_for_a_future_write() {
++    let raised = Arc::new(AtomicU32::new(0));
++    let (device, _platform) = headless_on(&raised);
++    let (mut guest, _ring) = surface_and_queue(&device);
++    write_writers(&device, BLOCK + WRITERS, &[(obj(1, 1), 5)]);
++    let mut request = RgfxPresentSurface::read_from_bytes(&present_surface(0x77)).unwrap();
++    request.flags = RGFX_PRESENT_PRODUCER_READY;
++    assert_eq!(answered(&device, &mut guest, request.as_bytes().to_vec()), RGFX_STATUS_OK);
++    assert_eq!(shown_width(&device), Some(64));
++    assert_eq!(device.control.presents.waiting(), 0);
++}
++
+ /// A present of a surface is shown only once the command buffer committed before it that writes
+ /// the surface's copy has finished, however late the host takes that buffer: a buffer before it
+ /// on the queue finishing shows nothing, and the present is answered once it is shown. The process
+@@ -10727,7 +10742,7 @@ fn doorbell_asks_is_offered_only_where_the_host_routes_doorbells_on_linux() {
      let routes: GraphicsRouteDoorbellFn = Arc::new(|_, _, _| false);
      assert_eq!(
          offered(Some(routes)),

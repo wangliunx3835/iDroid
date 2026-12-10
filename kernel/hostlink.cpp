@@ -250,7 +250,7 @@ void* serve_client(void* arg) {
       continue;
     }
     // The picture changed. Not more often than the client can use.
-    uint64_t now = now_ms(), gap = 1000 / kMaxFps;
+    uint64_t now = now_ms(), gap = 1000 / (g_copy_gpu_swaps ? g_refresh_hz : kMaxFps);
     if (now - scanned_at < gap) usleep(static_cast<useconds_t>((gap - (now - scanned_at)) * 1000));
     pthread_mutex_lock(&g_lock);
     // Nothing to read for a client that takes none of the host's pictures, where every change

@@ -13,6 +13,7 @@ var desktopServices = map[string]bool{
 	"com.apple.chronod":     true,
 	"com.apple.PosterBoard": true,
 	// Widget extension processes ask these services on demand through launchd.
+	"com.apple.assistantd":         false,
 	"com.apple.mobileassetd":       false,
 	"com.apple.healthd":            false,
 	"com.apple.fitcore":            false,
@@ -22,6 +23,7 @@ var desktopServices = map[string]bool{
 }
 
 var desktopPosters = []string{
+	"LegacyPoster.appex", "LoadingPoster.appex", "NullPoster.appex",
 	"MercuryPosterExtension.appex", "PhotosPosterProvider.appex", "CollectionsPoster.appex",
 	"DynamicBackgroundPosterExtension.appex", "GradientBackgroundPosterExtension.appex",
 }

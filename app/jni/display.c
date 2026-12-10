@@ -59,6 +59,7 @@ static float g_alpha = 0;                     // how much the layer shows (Java'
 static int64_t g_frames;                      // frames the host has sent, all told
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
+static int g_raw;
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
 static uint32_t g_on_screen_seq;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
@@ -99,12 +100,14 @@ struct Shown {
   uint32_t generation;
   uint32_t replaced_seq;
   int fence;
+  int counts_frame;
+  int has_previous;
   struct Layer* layer;  // held
 };
 
 static void finish_release(struct Shown* shown) {
   pthread_mutex_lock(&g_lock);
-  if (shown->generation == g_generation && g_client >= 0)
+  if (shown->has_previous && shown->generation == g_generation && g_client >= 0)
     send_released(g_client, shown->replaced_seq);
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
@@ -120,13 +123,36 @@ static void* finish_after_fence(void* context) {
   return NULL;
 }
 
+// Latch timestamps are supplied by SurfaceFlinger, not by our submit loop. Keep recent
+// intervals (including stalls). Duplicate transactions can latch at the same vsync.
+enum { kLatches = 241 };
+static int64_t g_latches[kLatches];
+static unsigned g_latch_next, g_latch_count;
+static int g_new_series;
+static uint64_t g_latch_total;
 static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   struct Shown* shown = context;
-  shown->fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control);
+  if (shown->counts_frame) {
+    int64_t ns = ASurfaceTransactionStats_getLatchTime(stats);
+    pthread_mutex_lock(&g_lock);
+    if (shown->generation == g_generation && shown->layer == g_layer && ns > 0 && g_new_series) {
+      g_latch_next = g_latch_count = 0;
+      g_new_series = 0;
+    }
+    if (shown->generation == g_generation && shown->layer == g_layer && ns > 0 &&
+        (!g_latch_count || ns > g_latches[(g_latch_next + kLatches - 1) % kLatches])) {
+      g_latches[g_latch_next] = ns;
+      g_latch_next = (g_latch_next + 1) % kLatches;
+      if (g_latch_count < kLatches) ++g_latch_count;
+      ++g_latch_total;
+    }
+    pthread_mutex_unlock(&g_lock);
+  }
+  shown->fence = shown->has_previous ? ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control) : -1;
   if (shown->fence >= 0) {
     struct pollfd p = {shown->fence, POLLIN, 0};
     int ready;
-    do ready = poll(&p, 1, 20); while (ready < 0 && errno == EINTR);
+    do ready = poll(&p, 1, 0); while (ready < 0 && errno == EINTR);
     if (ready == 0) {
       // A stalled GPU must not hold the compositor callback thread across surface recreation.
       // The reader bounds the number of distinct images awaiting release.
@@ -143,10 +169,12 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   finish_release(shown);
 }
 
-static void release_previous(ASurfaceTransaction* t) {
-  if (!g_on_screen) return;
+static void release_previous(ASurfaceTransaction* t, int counts_frame) {
+  if (!g_on_screen && !counts_frame) return;
   struct Shown* shown = calloc(1, sizeof *shown);
   shown->generation = g_generation;
+  shown->counts_frame = counts_frame;
+  shown->has_previous = g_on_screen;
   shown->replaced_seq = g_on_screen_seq;
   shown->layer = g_layer;
   ++g_layer->holds;
@@ -155,7 +183,7 @@ static void release_previous(ASurfaceTransaction* t) {
 
 // Shows or hides the layer, and how much (g_lock held, g_layer there).
 static void set_shown(ASurfaceTransaction* t) {
-  int visible = g_shown && g_on_screen && g_alpha > 0;
+  int visible = !g_raw && g_shown && g_on_screen && g_alpha > 0;
   ASurfaceTransaction_setVisibility(t, g_layer->control,
                                     visible ? ASURFACE_TRANSACTION_VISIBILITY_SHOW : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
   if (visible) ASurfaceTransaction_setBufferAlpha(t, g_layer->control, g_alpha);
@@ -176,7 +204,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
     if (g_width > 0 && g_height > 0)
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
-    release_previous(t);
+    release_previous(t, g_shown && g_alpha > 0);
     g_on_screen = 1;
     g_on_screen_seq = seq;
     g_frame_width = width, g_frame_height = height;
@@ -198,6 +226,8 @@ static void forget_buffers(void) {
 static void serve(int fd) {
   pthread_mutex_lock(&g_lock);
   g_client = fd;
+  g_latch_next = g_latch_count = 0;
+  g_latch_total = 0;
   ++g_generation;
   g_on_screen = 0;
   send_showing();
@@ -240,12 +270,19 @@ static void serve(int fd) {
       if (g_buffers[slot].buffer) AHardwareBuffer_release(g_buffers[slot].buffer);
       g_buffers[slot] = (struct Buffer){id, buffer, p.c, p.d};
       pthread_mutex_unlock(&g_lock);
+    } else if (p.magic == kDisplayRaw) {
+      if (fence >= 0) close(fence);
+      pthread_mutex_lock(&g_lock);
+      g_raw = 1;
+      apply(NULL, 0, 0, -1, 0);
+      pthread_mutex_unlock(&g_lock);
     } else if (p.magic == kDisplayFrame) {
       pthread_mutex_lock(&g_lock);
       struct Buffer* b = NULL;
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       if (b) {
+        g_raw = 0;
         ++g_frames;
         apply(b->buffer, b->width, b->height, fence, p.c);
       } else {
@@ -301,7 +338,7 @@ JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setSurface(JNIEnv* 
   if (g_layer) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     ASurfaceTransaction_reparent(t, g_layer->control, NULL);
-    release_previous(t);
+    release_previous(t, 0);
     ASurfaceTransaction_apply(t);
     ASurfaceTransaction_delete(t);
     layer_drop(g_layer);
@@ -315,6 +352,7 @@ JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setSurface(JNIEnv* 
     g_layer->control = control;
     g_layer->holds = 1;
   }
+  g_new_series = 1;  // keep the last visible history for the settings log export
   g_rate_set = 0;  // a new layer has no rate yet
   // The frame that was on the old layer went with it.
   g_on_screen = 0;
@@ -395,6 +433,21 @@ JNIEXPORT jlong JNICALL Java_dev_prismguest_panel_DisplayLink_frameCount(JNIEnv*
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+JNIEXPORT jlongArray JNICALL Java_dev_prismguest_panel_DisplayLink_latchHistory(JNIEnv* env, jclass cls) {
+  (void)cls;
+  jlong data[2 + kLatches];
+  pthread_mutex_lock(&g_lock);
+  unsigned n = g_latch_count;
+  data[0] = (jlong)g_latch_total;
+  data[1] = (jlong)g_rate;
+  for (unsigned i = 0; i < n; ++i)
+    data[i+2] = g_latches[(g_latch_next + kLatches - n + i) % kLatches];
+  pthread_mutex_unlock(&g_lock);
+  jlongArray result = (*env)->NewLongArray(env, (jsize)n + 2);
+  if (result) (*env)->SetLongArrayRegion(env, result, 0, (jsize)n + 2, data);
+  return result;
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_prismguest_panel_DisplayLink_copyBgraRows(

@@ -63,6 +63,7 @@ final class DisplayLink {
     private static native void setAlpha(float alpha);
 
     private static native long frameCount();
+    static native long[] latchHistory();
 
     private static native void setPanel(int left, int top, int width, int height, boolean on);
 

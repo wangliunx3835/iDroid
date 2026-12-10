@@ -4,6 +4,8 @@ PrismGuest 是面向 Redmi K60 至尊版的 Android 应用，基于 [tiann/iDroi
 
 ## K60 至尊版
 
+- **0.1.11-k60u。** 桌面由 Mali 绘制，经 Android 硬件缓冲区交给系统合成器。保留 1170 × 2532 的来宾分辨率，在当前屏幕分辨率下协商最高 120 Hz。日志包含 SurfaceFlinger 接收新画面的时间和 PosterBoard 数据目录状态。
+
 - **0.1.10-k60u。** K60U 保存已完成的全分辨率 GPU 帧，Android 重新连接后可读取最后一帧。离屏显示在复制后归还本次交换的缓冲区。GPU 支持在单次绘制过程中读取 RGB84442P 的两个平面。启动时从已安装固件恢复可用的壁纸扩展和小组件服务。合入上游 `d45058c`、`772c02c` 的 IOSurface 和进程间通信修复。可直接覆盖升级。
 - **0.1.9-k60u。** 同步 iDroid 至 `f0847dc`。小组件的 8 位 RGB 双平面 IOSurface 支持 Vulkan 清屏、绘制、常规透明混合和采样。启动时从本机固件备份恢复壁纸与小组件所需的服务；输入连接写失败时重新连接。
 - **0.1.8-k60u。** K60U 用 Mali 离屏绘制 iOS，Android 通过面板通道读取已完成的 BGRA 帧并显示。混合渲染与计算的 Metal 命令在允许的编码器边界分段提交。面板关闭时释放上一帧的显示事件。
@@ -11,7 +13,7 @@ PrismGuest 是面向 Redmi K60 至尊版的 Android 应用，基于 [tiann/iDroi
 - **桌面图标。** 保留图标数据库的共享文件映射，覆盖整段映射内混有共享页的情况。采用上游合入的 [iDroid #14](https://github.com/tiann/iDroid/pull/14) 共享页复制实现。
 - **安装服务。** 支持 Darwin 的身份恢复标记，修复安装辅助服务临时使用 UID/GID 33 后无法恢复的问题。来源见 [iDroid #39](https://github.com/tiann/iDroid/pull/39)。
 - **软件回退显示。** 在 `corot` 的 Redmi K60 至尊版上，iOS 软件绘制的画面以 BGRA 原始像素传给 Android。首帧发全屏，后续发送首个和最后一个变化行之间的像素，相同画面跳过。Android 硬件 Canvas 处理颜色转换及缩放。全屏滑动仍可能需要传输整帧。在 `files/ikernel.log` 中查找 `panel negotiated K60U` 可确认启用；使用 `--log frames` 可查看字节数和更新帧数。
-- **K60U 软件绘制。** 0.1.3 恢复 iPhone 14 的 1170 × 2532 原生帧缓冲及 460 ppi。软件路径的来宾刷新目标仍为 30 Hz。面板连接支持 LZ4 1.10.0 无损行数据，原始 BGRA 用于低压缩收益的画面或旧客户端。0.1.8 的日志 `synchronized IOSurface` 显示实际来宾尺寸，`panel BGRA` 中的 `wire`、`rows`、`encode_ms`、`send_ms` 分别记录实际负载字节、原始变化行字节、压缩耗时及写入耗时。
+- **K60U 软件绘制。** 0.1.3 恢复 iPhone 14 的 1170 × 2532 原生帧缓冲及 460 ppi。该版本的软件路径来宾刷新目标为 30 Hz。面板连接支持 LZ4 1.10.0 无损行数据，原始 BGRA 用于低压缩收益的画面或旧客户端。0.1.8 的日志 `synchronized IOSurface` 显示实际来宾尺寸，`panel BGRA` 中的 `wire`、`rows`、`encode_ms`、`send_ms` 分别记录实际负载字节、原始变化行字节、压缩耗时及写入耗时。
 - **电量。** Android 将实际电量、充电和插电状态写入 `files/host-battery-v1`，来宾通过 `IOPMPowerSource` 读取，电量或充电状态变化时通知已订阅的 `powerd`。来宾首次读取时记录 `power source: guest read Android battery`。Android 省电模式和最近一次温控状态单独记录在 `files/host-power-state.txt`。
 - **K60U 硬件绘制（0.1.4 测试版）。** 在 `corot` 上，iOS 的 Metal 插件通过 reims-vgpu 和 metal2vulkan 将绘制交给 APK 内置的 PanVK 26.3.1。渲染进程和着色器编译进程直接打开同一份 arm64 ICD，使用手机的 Mali 内核驱动。设备初始化保留完整的 Vulkan 能力检查。其他机型沿用原驱动选择。驱动版本和校验值见 [PanVK release](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1) 和 `scripts/prepare-panvk.py`。
 - **桌面合成。** 采用 1170 × 2532、460 ppi 的原生来宾画面和单平面 BGRA8。启动时将像素格式合并进已有固件的托管偏好。启用 GPU 时 Core Animation 用渲染通道绘制模糊效果。SwiftUI RenderBox 只在转译器确实启用 framebuffer feedback 时使用 GPU。设备初始化失败会提示使用软件绘制。
@@ -140,10 +142,10 @@ APFS images on the computer as well; [`ipsw`](https://github.com/blacktop/ipsw) 
 
 On a phone whose GPU can do it iOS draws with that GPU: its Metal goes through
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) to Vulkan, and the display host delivers buffers to the screen. On the K60 Ultra, the bundled
-PanVK driver may copy the finished GPU image into its Android window. An app built after
+PanVK driver draws the guest surface into an Android hardware buffer. An app built after
 `scripts/gpu-sources.sh` (fetches and patches the sources) and `scripts/build-gpu.sh`
-carries the GPU's host and starts it itself; without them, or on a device without such
-a GPU, iOS draws on the CPU. What the parts are, how to build, boot, test and measure
+carries the GPU host and starts it. The K60 Ultra reports an initialization failure if
+the host cannot start. Create the existing `no-gpu` marker to choose software rendering explicitly. What the parts are, how to build, boot, test and measure
 is in [gpu/README.md](gpu/README.md).
 
 ## The app

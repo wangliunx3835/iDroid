@@ -1075,10 +1075,17 @@ void* show_swaps(void*) {
     }
     bool copied = false;
     if (hostlink::g_copy_gpu_swaps) {
-      static unsigned captured = 0, missed = 0;
+      static unsigned captured = 0, missed = 0, hardware = 0;
       static uint64_t last_report = 0;
       bool published = false;
-      if (ready && swap.source_base) {
+      const bool direct = ready && swap.source_base &&
+          gpu::present_surface(swap.surface, &copied, !swap.waits.empty());
+      if (direct) {
+        g_front_on_host.store(true);
+        if (++hardware == 1) logf("panel: presenting completed GPU swaps as native hardware buffers");
+        published = true;
+      } else if (ready && swap.source_base) {
+        if (g_front_on_host.exchange(false)) gpu::present_surface(0);
         const auto& layout = swap.source_layout;
         if (layout.width <= 8192 && layout.height <= 8192 && layout.bytes_per_element == 4 &&
             iosurface::cpu_reads(swap.surface, true)) {
@@ -1096,14 +1103,18 @@ void* show_swaps(void*) {
       if (!published) ++missed;
       const auto now = frames_now_ms();
       if ((!published && missed <= 4) || now - last_report >= 5000) {
-        logf("panel: swap %u surface %u ready %d published %d; retained %u dropped %u, waits %zu releases %zu at %llu ms",
-             swap.id, swap.surface, ready, published, captured, missed, swap.waits.size(), swap.signals.size(),
+        logf("panel: swap %u surface %u ready %d published %d; hardware %u retained %u dropped %u, waits %zu releases %zu at %llu ms",
+             swap.id, swap.surface, ready, published, hardware, captured, missed, swap.waits.size(), swap.signals.size(),
              static_cast<unsigned long long>(now));
         last_report = now;
       }
       // Even a dropped frame has no display reader of its source. The last
       // successfully captured frame remains available when Android reconnects.
-      copied = true;
+      if (!ready) {
+        for (const SwapEvent& e : swap.signals) gpu::event_signal(e.name, e.value);
+        continue;  // the previous image is still on screen
+      }
+      if (!direct) copied = true;
     } else if (swap.surface) {
       present(swap.id, swap.surface, true, &copied);
     }

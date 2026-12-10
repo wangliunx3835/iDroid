@@ -44,6 +44,11 @@ func main() {
 		err = dataCmd(os.Args[2:])
 	case "decrypt":
 		err = decryptCmd(os.Args[2:])
+	case "poster-status":
+		if len(os.Args) != 3 {
+			usage()
+		}
+		err = posterStores(os.Args[2], false, os.Stdout)
 	case "gpu-display":
 		if len(os.Args) != 3 {
 			usage()
@@ -69,6 +74,7 @@ func usage() {
        fwprep cache [-from SRC | -patch-only] [-ldar] DIR
        fwprep registry DEVICETREE OUT.bin
        fwprep data -root DIR -ikernel PATH [-lockscreen]
+       fwprep poster-status ROOT
        fwprep gpu-display ROOT
        fwprep job -root DIR`)
 	os.Exit(2)
