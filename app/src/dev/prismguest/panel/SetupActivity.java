@@ -67,7 +67,6 @@ public final class SetupActivity extends Activity {
         int pad = dp(24);
         root.setPadding(pad, dp(32), pad, dp(16));
         if (Gpu.isK60Ultra()) {
-            ImmersiveWindow.configure(getWindow());
             if (Build.VERSION.SDK_INT >= 28) root.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.view.DisplayCutout cutout = insets.getDisplayCutout();
                 int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
@@ -105,6 +104,7 @@ public final class SetupActivity extends Activity {
         bar.addView(next);
         root.addView(bar);
         setContentView(root);
+        if (Gpu.isK60Ultra()) ImmersiveWindow.configure(getWindow());
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
         else if (DownloadService.running()) step = Step.FIRMWARE;

@@ -30,13 +30,13 @@ public final class MainActivity extends Activity {
             return;
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        ImmersiveWindow.configure(getWindow());
 
         panel = new PanelView(this);
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
         setContentView(panel);
+        ImmersiveWindow.configure(getWindow());
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
@@ -102,6 +102,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (panel == null) return super.dispatchKeyEvent(e);
         // Before Android 13 back is a key (from 13 on, onCreate's callback has it), with nothing
         // of the gesture before its end.
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
@@ -128,6 +129,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        if (panel == null) return; // The launcher handed this start to SetupActivity.
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
@@ -145,11 +147,14 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
-        sound.stop();
-        link.stop();
-        homeReady.stop();
-        link = new PanelLink(panel);
-        panel.setLink(link);
+        if (sound != null) {
+            sound.stop();
+            sound = null;
+            link.stop();
+            homeReady.stop();
+            link = new PanelLink(panel);
+            panel.setLink(link);
+        }
         super.onStop();
     }
 }
