@@ -75,7 +75,8 @@ void event_port_gone(uint64_t name);
 // The display's part in a swap (kernel/iokit.cpp), on the thread that shows swaps. Waits
 // until the event of port `name` is at least `value`: false where it is not after
 // `timeout_ms`.
-bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
+enum class FenceWait { ready, timeout, unavailable };
+FenceWait event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms, uint64_t* observed);
 // Sets the event of port `name` to `value`.
 void event_signal(uint64_t name, uint64_t value);
 // Shows surface `surface` on the display from the GPU's own picture of it (the host's display

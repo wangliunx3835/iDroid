@@ -132,7 +132,7 @@ final class LogShare {
                 if (line.contains("GPU direct AHardwareBuffer panel")
                         || line.contains("direct AHardwareBuffer initialization failed")
                         || line.contains("native panel: first completed Vulkan draw")
-                        || line.contains("panel color check") || line.contains("panel draw extent"))
+                        || line.contains("GPU color check") || line.contains("panel color check") || line.contains("display: recovered event") || line.contains("display: GPU fence sample") || line.contains("panel draw extent"))
                     s.append(line).append('\n');
             }
         } catch (IOException ignored) {}
@@ -163,7 +163,7 @@ final class LogShare {
                 if (android.system.Os.stat(proc.getPath()).st_uid != android.os.Process.myUid()) continue;
             } catch (android.system.ErrnoException e) { continue; }
             String name = procLine(new File(proc, "comm"));
-            if (!(name.equals("SpringBoard") || name.equals("backboardd") || name.equals("PosterBoard")
+            if (!(name.equals("gpu-host") || name.equals("libgpuhost.so") || name.equals("Preferences") || name.equals("SpringBoard") || name.equals("backboardd") || name.equals("PosterBoard")
                     || name.startsWith("WidgetRenderer") || name.equals("runningboardd")
                     || name.equals("dasd") || name.equals("duetexpertd") || name.equals("coreduetd")
                     || name.equals("contextstored") || name.startsWith("UserEventAgent") || name.contains("Poster")

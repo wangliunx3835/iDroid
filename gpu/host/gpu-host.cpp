@@ -290,6 +290,7 @@ struct SurfaceBlock {
 // A shared event's port, by its name: what the kext keeps of one (RgfxPortName), and the
 // display's event made of it.
 struct EventPort {
+  uint32_t probes = 0;
   bool exporting = false;
   bool exported = false;
   uint64_t display_obj = 0;  // the display's own event of the name, 0 while it has none
@@ -2532,18 +2533,95 @@ class Host {
     return obj;
   }
 
+  // A missed/coalesced interrupt leaves records already published in the rings.
+  // Read them through their sole consumer, and kick only idle queues with real work.
+  void rescan_display_work() {
+    raise(this, RGFX_CONTROL_VECTOR);
+    std::vector<uint32_t> doorbells;
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      for (const auto& [id, client] : clients_) {
+        for (const Queue& q : client->queues) {
+          const auto at = q.create.submit_offset;
+          auto* ring = region_ + at;
+          if (at <= UINT32_MAX && load32(ring + kConsumerIdle) == 1 &&
+              load64(ring + kConsumer) != load64(ring + kProducer))
+            doorbells.push_back(static_cast<uint32_t>(at));
+        }
+      }
+    }
+    for (uint32_t bell : doorbells) write_reg(RGFX_REG_DOORBELL, bell);
+  }
+
+  // IMPORT returns the current Metal value of the actual named event. Use a
+  // transient display alias so reading it never replaces the live subscription.
+  void sample_display_event(int fd, uint64_t name, uint64_t original,
+                            std::chrono::steady_clock::time_point deadline) {
+    std::lock_guard<std::mutex> display(display_lock_);
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      auto it = events_.find(name);
+      if (it == events_.end() || it->second.display_obj != original) return;
+    }
+    const auto obj = (uint64_t(display_context_) << RGFX_CONTEXT_OBJ_ID_SHIFT) | ++display_ids_;
+    std::vector<uint8_t> reply;
+    int32_t status = post(bytes_of(rgfxSharedEventImportMessage(obj, name, display_queue_)),
+                          RGFX_EVT_SHARED_EVENT_VALUE, &reply, nullptr,
+                          [&] { return peer_gone(fd) || std::chrono::steady_clock::now() >= deadline; });
+    RgfxObjectDestroy destroy{};
+    destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
+    destroy.obj_id = obj;
+    post(bytes_of(destroy));
+    RgfxSharedEventValue answer{};
+    if (status != kIOReturnSuccess || reply.size() < sizeof answer) return;
+    memcpy(&answer, reply.data(), sizeof answer);
+    if (answer.status != RGFX_STATUS_OK) return;
+    std::lock_guard<std::mutex> hold(lock_);
+    auto it = events_.find(name);
+    if (it != events_.end() && it->second.display_obj == original && it->second.probes++ < 6) {
+      say("display: GPU fence sample port %llu notified %llu actual %llu", (unsigned long long)name,
+          (unsigned long long)it->second.value, (unsigned long long)answer.value);
+      for (const auto& [id, client] : clients_) for (const auto& q : client->queues) {
+        auto* submit = region_ + q.create.submit_offset;
+        const uint64_t produced = load64(submit + kProducer), consumed = load64(submit + kConsumer);
+        if (produced != consumed)
+          say("display: pending submit %s queue %#llx pending bytes %llu consumer idle %u", client->name.c_str(),
+              (unsigned long long)q.create.obj_id, (unsigned long long)(produced-consumed), load32(submit+kConsumerIdle));
+      }
+    }
+    if (it != events_.end() && it->second.display_obj == original && it->second.value < answer.value) {
+      VERBOSE("display: recovered event %llu from GPU (%llu -> %llu)", (unsigned long long)name,
+              (unsigned long long)it->second.value, (unsigned long long)answer.value);
+      it->second.value = answer.value;
+      changed_.notify_all();
+    }
+  }
+
   int32_t display_wait(int fd, uint64_t name, uint64_t value, uint64_t timeout_ms, uint64_t* now) {
-    if (!display_event(name)) return kIOReturnNotReady;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const uint64_t obj = display_event(name);
+    if (!obj) return kIOReturnNotReady;
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto deadline = start + std::chrono::milliseconds(timeout_ms);
+    const auto check = start + std::chrono::milliseconds(64);
+    bool checked = getenv("PRISMGUEST_NATIVE_PANEL") == nullptr;
     std::unique_lock<std::mutex> hold(lock_);
     for (;;) {
       auto it = events_.find(name);
       if (it == events_.end()) return kIOReturnAborted;
       *now = it->second.value;
       if (*now >= value) return kIOReturnSuccess;
-      if (std::chrono::steady_clock::now() >= deadline) return kIOReturnTimeout;
-      changed_.wait_until(hold, std::min(deadline, std::chrono::steady_clock::now() +
-                                                       std::chrono::milliseconds(200)));
+      auto t = Clock::now();
+      if (t >= deadline) return kIOReturnTimeout;
+      if (!checked && t >= check) {
+        checked = true;
+        hold.unlock();
+        rescan_display_work();
+        sample_display_event(fd, name, obj, deadline);
+        hold.lock();
+        continue;
+      }
+      changed_.wait_until(hold, std::min(deadline, checked ? t + std::chrono::milliseconds(200) : check));
       if (peer_gone(fd)) return kIOReturnAborted;
     }
   }

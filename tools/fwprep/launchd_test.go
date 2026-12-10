@@ -159,7 +159,7 @@ func TestWallpaperTasksAcrossUserDomains(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := restoreDesktopJobs(root); err != nil {
+	if err := restoreDesktopJobs(root, false); err != nil {
 		t.Fatal(err)
 	}
 	doc, _, _ := desktopPlist(cache)
@@ -171,5 +171,47 @@ func TestWallpaperTasksAcrossUserDomains(t *testing.T) {
 	d, _, _ := desktopPlist(mobile)
 	if len(d) != 1 || d["custom.user.service"] != true {
 		t.Fatal(d)
+	}
+}
+
+func TestWallpaperActivityFirstRunAndRestoredSchedule(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	if err := os.MkdirAll(filepath.Dir(cache), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const id = "com.apple.PosterBoard.populate"
+	job := func(rules map[string]any) map[string]any {
+		return map[string]any{"Label": "com.apple.PosterBoard", "LaunchEvents": map[string]any{"com.apple.xpc.activity": rules}}
+	}
+	base := map[string]any{"Priority": "Maintenance", "Delay": uint64(123), "RequireScreenSleep": true}
+	orig := map[string]any{"LaunchDaemons": map[string]any{}, "LaunchAgents": map[string]any{"poster": job(map[string]any{id: base, "other": true})}}
+	active := map[string]any{"LaunchDaemons": map[string]any{}, "LaunchAgents": map[string]any{"poster": job(map[string]any{"custom": true})}}
+	if err := writePlist(cache+".orig", orig); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(cache, active); err != nil {
+		t.Fatal(err)
+	}
+	for _, populated := range []bool{false, false, true, true} {
+		if err := restoreDesktopJobs(root, populated); err != nil {
+			t.Fatal(err)
+		}
+		doc, _, err := desktopPlist(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules := doc["LaunchAgents"].(map[string]any)["poster"].(map[string]any)["LaunchEvents"].(map[string]any)["com.apple.xpc.activity"].(map[string]any)
+		rule := rules[id].(map[string]any)
+		if rules["custom"] != true || rule["Priority"] != "Maintenance" || rule["RequireScreenSleep"] != populated {
+			t.Fatal(rules)
+		}
+		if populated {
+			if _, ok := rule["AllowBattery"]; ok || rule["Delay"] != uint64(123) {
+				t.Fatal(rule)
+			}
+		} else if rule["AllowBattery"] != true || rule["Delay"] != uint64(0) {
+			t.Fatal(rule)
+		}
 	}
 }

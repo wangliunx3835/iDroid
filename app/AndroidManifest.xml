@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.prismguest.panel"
-    android:versionCode="14"
-    android:versionName="0.1.13-k60u">
+    android:versionCode="15"
+    android:versionName="0.1.14-k60u">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <!-- The panel link is a TCP socket on the loopback interface. -->

@@ -1067,10 +1067,24 @@ void* show_swaps(void*) {
     const uint64_t taken_ms = frames_now_ms();
     bool ready = true;
     for (const SwapEvent& e : swap.waits) {
-      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) {
+      uint64_t observed = 0;
+      gpu::FenceWait status;
+      unsigned attempts = 0;
+      do {
+        status = gpu::event_wait(e.name, e.value, kSwapWaitMs, &observed);
+        if (status == gpu::FenceWait::ready) break;
+        if (++attempts == 1 || attempts == 3)
+          logf("panel: swap %u surface %u producer event %llu wants %llu observed %llu (%s, attempt %u)",
+               swap.id, swap.surface, (unsigned long long)e.name, (unsigned long long)e.value,
+               (unsigned long long)observed, status == gpu::FenceWait::timeout ? "timeout" : "unavailable", attempts);
+        if (!hostlink::g_copy_gpu_swaps || status != gpu::FenceWait::timeout || attempts >= 3) break;
+        // A stationary launch or the last frame of a swipe may have no successor.
+        // Retry its real producer before dropping it. Bound the lease if the producer has stopped.
+        std::lock_guard<std::mutex> hold(g_swaps_lock);
+        if (!g_swaps.empty()) break;
+      } while (true);
+      if (status != gpu::FenceWait::ready) {
         ready = false;
-        ILOG(kMissing, "framebuffer: swap %u timed out waiting for event %llu value %llu", swap.id,
-             (unsigned long long)e.name, (unsigned long long)e.value);
         if (hostlink::g_copy_gpu_swaps) break;
       }
     }

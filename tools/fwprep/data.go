@@ -116,11 +116,9 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 var prunedPosterApps = map[string]bool{
 	"AegirProxyApp.app":         true,
 	"EmojiPoster.app":           true,
-	"GradientPoster.app":        true,
 	"KaleidoscopePosterApp.app": true,
 	"PridePosterApp.app":        true,
 	"UnityPosterApp.app":        true,
-	"WeatherPosterApp.app":      true,
 }
 
 func moveReplace(src, dst string) error {
@@ -325,10 +323,11 @@ func gpuDisplay(root string) error {
 	if err := setPanelFramebuffer(root); err != nil {
 		return err
 	}
-	if err := restoreDesktopJobs(root); err != nil {
+	populated, err := scanPosterStores(root, true, os.Stdout)
+	if err != nil {
 		return err
 	}
-	return posterStores(root, true, os.Stdout)
+	return restoreDesktopJobs(root, populated)
 }
 
 func setPanelFramebuffer(root string) error {

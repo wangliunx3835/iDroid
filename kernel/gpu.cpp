@@ -734,8 +734,11 @@ int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_
 }
 }  // namespace
 
-bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
-  return display_call(gpulink::kEventWait, {name, value, timeout_ms}) == 0;
+FenceWait event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms, uint64_t* observed) {
+  constexpr int32_t kIOReturnTimeout = static_cast<int32_t>(0xe00002d6);
+  const int32_t result = display_call(gpulink::kEventWait, {name, value, timeout_ms}, observed);
+  if (result == 0) return FenceWait::ready;
+  return result == kIOReturnTimeout ? FenceWait::timeout : FenceWait::unavailable;
 }
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
