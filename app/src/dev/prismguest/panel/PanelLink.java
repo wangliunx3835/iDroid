@@ -19,6 +19,7 @@ final class PanelLink {
     static final int PORT = 28462;
     private static final int FRAME = 0x42464449;  // 'IDFB'
     private static final int BGRA_ROWS = 0x52424750;
+    private static final int LZ4_ROWS = 0x344c4750;
     private static final int POWER = 0x57504449;  // 'IDPW'
     private static final int TOUCH = 0x43544449;  // 'IDTC'
     private static final int KEY = 0x594B4449;    // 'IDKY'
@@ -32,7 +33,7 @@ final class PanelLink {
     interface Listener {
         /** A frame: width * height RGBA pixels in `pixels` (valid until the call returns). */
         void onFrame(int width, int height, ByteBuffer pixels);
-        void onBgraRows(int width, int height, int first, int rows, byte[] bytes) throws IOException;
+        void onBgraRows(int width, int height, int first, int rows, byte[] bytes, int packedSize) throws IOException;
         void onPower(boolean on);
         /** How often iOS draws at most, a second: what this screen should refresh at. */
         void onRefreshRate(int hz);
@@ -107,7 +108,7 @@ final class PanelLink {
                 // The pictures the GPU's host shows come as its buffers (DisplayLink), not here.
                 if (DisplayLink.LOADED) {
                     int format = Gpu.isK60Ultra() ? BGRA_ROWS : 0;
-                    send(packet(NO_PICTURES).putInt(1).putInt(format).putInt(0).putInt(0));
+                    send(packet(NO_PICTURES).putInt(1).putInt(format).putInt(format == BGRA_ROWS ? LZ4_ROWS : 0).putInt(0));
                 }
                 listener.onConnection(true);
                 DataInputStream in = new DataInputStream(s.getInputStream());
@@ -118,15 +119,17 @@ final class PanelLink {
                     if (magic == POWER) {
                         if (b > 0) listener.onRefreshRate(b);
                         listener.onPower(a != 0);
-                    } else if (magic == BGRA_ROWS) {
+                    } else if (magic == BGRA_ROWS || magic == LZ4_ROWS) {
                         int first = h.getInt();
                         int rows = Integer.reverseBytes(in.readInt());
                         if (a <= 0 || b <= 0 || a > 8192 || b > 8192 || first < 0 ||
                                 rows <= 0 || rows > b || first > b - rows) throw new IOException("invalid scanout rows");
                         int size = a * rows * 4;
-                        if (rowBytes.length < size) rowBytes = new byte[size];
-                        in.readFully(rowBytes, 0, size);
-                        listener.onBgraRows(a, b, first, rows, rowBytes);
+                        int wireSize = magic == LZ4_ROWS ? Integer.reverseBytes(in.readInt()) : size;
+                        if (wireSize <= 0 || wireSize > size) throw new IOException("invalid scanout payload");
+                        if (rowBytes.length < wireSize) rowBytes = new byte[wireSize];
+                        in.readFully(rowBytes, 0, wireSize);
+                        listener.onBgraRows(a, b, first, rows, rowBytes, magic == LZ4_ROWS ? wireSize : 0);
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
                         int size = a * b * 4;
                         if (pixels == null || pixels.capacity() != size) pixels = ByteBuffer.allocate(size);

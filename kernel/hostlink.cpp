@@ -3,6 +3,7 @@
 #include "signals.h"
 #include "hostlink.h"
 #include "scanout_rows.h"
+#include "scanout_codec.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -27,11 +28,11 @@
 namespace idroid::hostlink {
 int g_port = kDefaultPort;
 int g_refresh_hz = 60;
-bool g_compact_panel = false;
 namespace {
 
 constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
 constexpr uint32_t kBgraRowsMagic = 0x52424750;  // 'PGBR'
+constexpr uint32_t kLz4RowsMagic = 0x344c4750;  // PGL4
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
@@ -50,6 +51,7 @@ struct PanelClient {
   int fd;
   bool gone = false;  // its connection ended (under g_lock)
   bool bgra_rows = false;  // negotiated in IDNP word 1
+  bool lz4_rows = false;
   uint32_t format_revision = 0;
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
 };
@@ -104,7 +106,9 @@ void* touch_main(void* arg) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
       bool request_rows = w[1] == kBgraRowsMagic;
-      if (client->bgra_rows != request_rows) {
+      bool request_lz4 = request_rows && w[2] == kLz4RowsMagic;
+      if (client->bgra_rows != request_rows || client->lz4_rows != request_lz4) {
+        client->lz4_rows = request_lz4;
         client->bgra_rows = request_rows;
         ++client->format_revision;
         pthread_cond_broadcast(&g_cond);
@@ -202,6 +206,8 @@ void* serve_client(void* arg) {
   }
   std::vector<uint8_t> out;
   ScanoutRows rows;
+  std::vector<char> compressed;
+  uint64_t wire_total = 0, compressed_frames = 0, encode_ms = 0, send_ms = 0;
   uint32_t format_seen = 0;
   uint64_t stats_start = now_ms(), stats_bytes = 0, stats_full = 0, stats_frames = 0;
   uint64_t sent_hash = 0, scanned_at = 0;
@@ -232,6 +238,7 @@ void* serve_client(void* arg) {
     // Nothing to read for a client that takes none of the host's pictures, where every change
     // since was one of those.
     const bool bgra_rows = client.bgra_rows;
+    const bool lz4_rows = client.lz4_rows;
     bool new_format = format_seen != client.format_revision;
     format_seen = client.format_revision;
     const bool skip = !new_format && !client.host_shown && g_changes - seen == g_host_changes - seen_host;
@@ -242,7 +249,7 @@ void* serve_client(void* arg) {
     if (new_format) {
       rows.width = 0;  // next update includes all rows, even for a stationary picture
       sent_hash = 0;
-      if (bgra_rows) logf("ikernel: panel negotiated K60U BGRA row updates");
+      if (bgra_rows) logf("ikernel: panel negotiated K60U BGRA row updates (LZ4=%d)", lz4_rows);
     }
     scanned_at = now_ms();
     if (bgra_rows) {
@@ -255,22 +262,32 @@ void* serve_client(void* arg) {
       unlock();
       if (!changed) continue;
       if (size_changed) logf("panel: actual software surface %ux%u, BGRA row output", rows.width, rows.height);
-      const uint32_t message[] = {kBgraRowsMagic, rows.width, rows.height, rows.first, rows.end - rows.first};
       const size_t stride = size_t(rows.width) * 4;
-      const size_t bytes = (rows.end - rows.first) * stride;
-      if (!write_all(fd, message, sizeof message) ||
-          !write_all(fd, rows.pixels.data() + rows.first * stride, bytes)) break;
-      if (g_compact_panel || log_on(Log::kFrames)) {
-        stats_bytes += bytes;
-        stats_full += rows.height * stride;
-        ++stats_frames;
-        if (scanned_at - stats_start >= 5000) {
-          logf("panel BGRA: %llu frames, %llu of %llu full-frame bytes in %llu ms",
-               (unsigned long long)stats_frames, (unsigned long long)stats_bytes,
-               (unsigned long long)stats_full, (unsigned long long)(scanned_at - stats_start));
-          stats_start = scanned_at;
-          stats_bytes = stats_full = stats_frames = 0;
-        }
+      const size_t raw_bytes = (rows.end - rows.first) * stride;
+      const uint8_t* raw = rows.pixels.data() + rows.first * stride;
+      const uint64_t before = now_ms();
+      const uint32_t packed = lz4_rows ? compress_rows(raw, raw_bytes, compressed) : 0;
+      const uint64_t ready = now_ms();
+      const uint32_t message[] = {packed ? kLz4RowsMagic : kBgraRowsMagic, rows.width, rows.height,
+                                  rows.first, rows.end - rows.first, packed};
+      const size_t wire = packed ? packed : raw_bytes;
+      const void* payload = packed ? static_cast<const void*>(compressed.data()) : raw;
+      if (!write_all(fd, message, packed ? sizeof message : 5 * sizeof(uint32_t)) ||
+          !write_all(fd, payload, wire)) break;
+      wire_total += wire;
+      stats_bytes += raw_bytes;
+      stats_full += rows.height * stride;
+      ++stats_frames;
+      if (packed) ++compressed_frames;
+      encode_ms += ready - before;
+      send_ms += now_ms() - ready;
+      if (scanned_at - stats_start >= 5000) {
+        logf("panel BGRA: %llu updates in %llu ms; wire=%llu rows=%llu full=%llu LZ4=%llu encode_ms=%llu send_ms=%llu",
+             (unsigned long long)stats_frames, (unsigned long long)(scanned_at - stats_start),
+             (unsigned long long)wire_total, (unsigned long long)stats_bytes, (unsigned long long)stats_full,
+             (unsigned long long)compressed_frames, (unsigned long long)encode_ms, (unsigned long long)send_ms);
+        stats_start = scanned_at;
+        stats_bytes = stats_full = stats_frames = wire_total = compressed_frames = encode_ms = send_ms = 0;
       }
       continue;
     }

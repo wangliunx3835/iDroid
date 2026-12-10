@@ -295,7 +295,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     @Override
-    public void onBgraRows(int width, int height, int first, int rows, byte[] bytes) throws java.io.IOException {
+    public void onBgraRows(int width, int height, int first, int rows, byte[] bytes, int packedSize) throws java.io.IOException {
         boolean resized;
         synchronized (lock) {
             resized = !rawBgra || frame == null || frame.getWidth() != width || frame.getHeight() != height;
@@ -307,7 +307,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 android.util.Log.i("PrismGuest", "K60U scanout: BGRA rows, GPU color conversion and scaling");
                 rawBgra = true;
             }
-            if (!DisplayLink.copyBgraRows(frame, bytes, first, rows)) throw new java.io.IOException("scanout row copy failed");
+            if (!DisplayLink.copyBgraRows(frame, bytes, first, rows, packedSize)) throw new java.io.IOException("scanout row copy failed");
             ++linkFrames;
         }
         if (resized) layoutScreen(getWidth(), getHeight());

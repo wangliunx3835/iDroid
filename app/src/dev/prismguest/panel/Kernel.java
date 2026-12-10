@@ -52,8 +52,7 @@ final class Kernel {
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
         java.util.List<String> gpuArgs = Gpu.start(c, home);
         cmd.addAll(gpuArgs);
-        if (gpuArgs.isEmpty() && Gpu.isK60Ultra() && !new File(home, "full-size-panel").exists()) {
-            cmd.add("--compact-panel");
+        if (gpuArgs.isEmpty() && Gpu.isK60Ultra()) {
             cmd.add("--refresh");
             cmd.add("30");
         }

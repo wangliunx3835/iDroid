@@ -24,6 +24,8 @@
 #include <unistd.h>
 
 #include "../../kernel/display_link.h"
+#include "../../third_party/lz4/lz4.h"
+#include <limits.h>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iDroid", __VA_ARGS__)
 
@@ -361,7 +363,7 @@ JNIEXPORT jlong JNICALL Java_dev_prismguest_panel_DisplayLink_frameCount(JNIEnv*
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_prismguest_panel_DisplayLink_copyBgraRows(
-    JNIEnv* env, jclass cls, jobject bitmap, jbyteArray data, jint first, jint rows) {
+    JNIEnv* env, jclass cls, jobject bitmap, jbyteArray data, jint first, jint rows, jint packed_size) {
   (void)cls;
   AndroidBitmapInfo info;
   if (!bitmap || !data || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
@@ -369,16 +371,29 @@ JNIEXPORT jboolean JNICALL Java_dev_prismguest_panel_DisplayLink_copyBgraRows(
       (uint64_t)(uint32_t)first + (uint32_t)rows > info.height) return JNI_FALSE;
   const size_t row = (size_t)info.width * 4;
   const size_t bytes = row * (uint32_t)rows;
-  if (row > info.stride || bytes > (size_t)(*env)->GetArrayLength(env, data)) return JNI_FALSE;
+  size_t available = (size_t)(*env)->GetArrayLength(env, data);
+  if (row > info.stride || bytes > INT_MAX || packed_size < 0 || (size_t)packed_size > bytes ||
+      (packed_size ? (size_t)packed_size : bytes) > available) return JNI_FALSE;
   void* pixels = NULL;
   if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
   uint8_t* out = (uint8_t*)pixels + (size_t)first * info.stride;
-  if (info.stride == row) {
+  int ok = 1;
+  if (packed_size) {
+    // An Android bitmap can pad each row. Only use a temporary image in that case.
+    char* dst = info.stride == row ? (char*)out : (char*)malloc(bytes);
+    const char* src = dst ? (*env)->GetPrimitiveArrayCritical(env, data, NULL) : NULL;
+    ok = src && LZ4_decompress_safe(src, dst, packed_size, (int)bytes) == (int)bytes;
+    if (src) (*env)->ReleasePrimitiveArrayCritical(env, data, (void*)src, JNI_ABORT);
+    if (dst != (char*)out) {
+      if (ok) for (jint i = 0; i < rows; ++i) memcpy(out + (size_t)i * info.stride, dst + (size_t)i * row, row);
+      free(dst);
+    }
+  } else if (info.stride == row) {
     (*env)->GetByteArrayRegion(env, data, 0, (jsize)bytes, (jbyte*)out);
   } else {
     for (jint i = 0; i < rows && !(*env)->ExceptionCheck(env); ++i)
       (*env)->GetByteArrayRegion(env, data, (jsize)(i * row), (jsize)row, (jbyte*)(out + i * info.stride));
   }
-  return AndroidBitmap_unlockPixels(env, bitmap) == ANDROID_BITMAP_RESULT_SUCCESS &&
+  return AndroidBitmap_unlockPixels(env, bitmap) == ANDROID_BITMAP_RESULT_SUCCESS && ok &&
          !(*env)->ExceptionCheck(env);
 }

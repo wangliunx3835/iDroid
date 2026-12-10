@@ -65,7 +65,7 @@ constexpr uint32_t kWrappedKeyMagic = 0x574b4449;  // 'IDKW': AppleKeyStore wrap
 
 // The built-in panel the framebuffer service reports (iPhone14,7).
 struct PanelGeometry { uint32_t width, height, ppi; };
-constexpr PanelGeometry kNativePanel{1170, 2532, 460}, kCompactPanel{780, 1688, 307};
+constexpr PanelGeometry kNativePanel{1170, 2532, 460};
 bool g_panel_on = true;  // as iBoot leaves it, showing the logo
 
 // ---- values (OSObject trees) ---------------------------------------------------------------
@@ -1925,8 +1925,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           inband_out = static_cast<uint32_t>(so.size());
         }
       } else if (cls == "IOMobileFramebufferShim") {
-        const auto& panel = hostlink::g_compact_panel ? kCompactPanel : kNativePanel;
-        // The compact mode changes pixel density while retaining the original physical area.
+        const auto& panel = kNativePanel;
         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
           oscal[0] = panel.width;
           oscal[1] = panel.height;

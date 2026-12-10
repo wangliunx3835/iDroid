@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.22)
-project(idroid LANGUAGES CXX ASM)
+project(idroid LANGUAGES C CXX ASM)
 
 # Android arm64 only: configure with the NDK toolchain (scripts/build.sh).
 set(CMAKE_CXX_STANDARD 20)
@@ -11,6 +11,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtt
                     -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
 
 add_executable(ikernel
+  third_party/lz4/lz4.c
   kernel/main.cpp
   kernel/log.cpp
   kernel/darwin.cpp
@@ -45,6 +46,9 @@ target_link_options(ikernel PRIVATE -static)
 
 option(IDROID_BUILD_HOST_TESTS "Build Android host-side regression tests" OFF)
 if(IDROID_BUILD_HOST_TESTS)
+  add_executable(scanoutcodectest tests/host/scanoutcodectest.cpp third_party/lz4/lz4.c)
+  target_include_directories(scanoutcodectest PRIVATE kernel)
+  target_link_options(scanoutcodectest PRIVATE -static)
   get_target_property(host_test_sources ikernel SOURCES)
   list(REMOVE_ITEM host_test_sources kernel/main.cpp)
   add_executable(batterytest tests/host/batterytest.cpp ${host_test_sources})
