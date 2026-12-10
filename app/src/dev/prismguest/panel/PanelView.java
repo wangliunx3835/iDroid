@@ -20,6 +20,7 @@ import android.view.Window;
 import android.view.WindowManager;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The phone's front: the panel showing what iOS presents, as large as this screen takes it
@@ -72,6 +73,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         0,0,1,0,0, 0,1,0,0,0, 1,0,0,0,0, 0,0,0,0,255
     });
     private boolean rawBgra;
+    private final AtomicBoolean drawPending = new AtomicBoolean();
+    private final Runnable drawReceivedFrame = () -> {
+        drawPending.set(false);
+        draw();
+    };
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     private boolean waking;            // main thread: the touch under way is the side button
@@ -305,7 +311,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             ++linkFrames;
         }
         if (resized) layoutScreen(getWidth(), getHeight());
-        draw();
+        if (drawPending.compareAndSet(false, true)) postOnAnimation(drawReceivedFrame);
     }
 
     @Override

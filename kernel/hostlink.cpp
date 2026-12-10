@@ -27,6 +27,7 @@
 namespace idroid::hostlink {
 int g_port = kDefaultPort;
 int g_refresh_hz = 60;
+bool g_compact_panel = false;
 namespace {
 
 constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
@@ -249,15 +250,17 @@ void* serve_client(void* arg) {
       auto unlock = g_scanout_unlock.load();
       Picture picture;
       if (!lock || !unlock || !lock(&picture)) continue;
+      const bool size_changed = rows.width != picture.width || rows.height != picture.height;
       const bool changed = rows.update(picture.bgra, picture.width, picture.height, picture.bytes_per_row);
       unlock();
       if (!changed) continue;
+      if (size_changed) logf("panel: actual software surface %ux%u, BGRA row output", rows.width, rows.height);
       const uint32_t message[] = {kBgraRowsMagic, rows.width, rows.height, rows.first, rows.end - rows.first};
       const size_t stride = size_t(rows.width) * 4;
       const size_t bytes = (rows.end - rows.first) * stride;
       if (!write_all(fd, message, sizeof message) ||
           !write_all(fd, rows.pixels.data() + rows.first * stride, bytes)) break;
-      if (log_on(Log::kFrames)) {
+      if (g_compact_panel || log_on(Log::kFrames)) {
         stats_bytes += bytes;
         stats_full += rows.height * stride;
         ++stats_frames;

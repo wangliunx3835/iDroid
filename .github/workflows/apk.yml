@@ -82,6 +82,7 @@ jobs:
             echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
           else
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
+            echo "PRISMGUEST_DEV_KEY=1" >> "$GITHUB_ENV"
           fi
 
       - name: APK

@@ -72,9 +72,20 @@ else
   echo "build-apk.sh: no build/guest-installer: IPA files cannot be installed"
 fi
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
-# One signing key for every build, so a new build installs over the last one.
-KS=build/debug.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
-  -keysize 2048 -validity 10000 -dname "CN=PrismGuest development" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/prismguest.apk" "$O/aligned.apk"
-ls -l "$O/prismguest.apk"
+# Release signing is explicit. Keeping the aligned APK also permits signing offline.
+if [ "${PRISMGUEST_UNSIGNED:-0}" = 1 ]; then
+  cp "$O/aligned.apk" "$O/prismguest-unsigned.apk"
+  exit 0
+fi
+KS="${PRISMGUEST_KEYSTORE:-build/debug.keystore}"
+if [ ! -f "$KS" ]; then
+  if [ "${PRISMGUEST_DEV_KEY:-0}" != 1 ]; then
+    echo "Provide PRISMGUEST_KEYSTORE, set PRISMGUEST_UNSIGNED=1, or explicitly request a local development key with PRISMGUEST_DEV_KEY=1." >&2
+    exit 1
+  fi
+  keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
+    -keysize 2048 -validity 10000 -dname "CN=PrismGuest development" >/dev/null 2>&1
+fi
+"$BT/apksigner" sign --ks "$KS" --ks-pass "${PRISMGUEST_STORE_PASS:-pass:android}" \
+  --key-pass "${PRISMGUEST_KEY_PASS:-${PRISMGUEST_STORE_PASS:-pass:android}}" --out "$O/prismguest.apk" "$O/aligned.apk"
+"$BT/apksigner" verify "$O/prismguest.apk"

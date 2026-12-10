@@ -7,6 +7,8 @@ PrismGuest 是面向 Redmi K60 至尊版的 Android 应用，基于 [tiann/iDroi
 - **桌面图标。** 保留图标数据库的共享文件映射，覆盖整段映射内混有共享页的情况。改动来自 [iDroid #53](https://github.com/tiann/iDroid/pull/53)。
 - **安装服务。** 支持 Darwin 的身份恢复标记，修复安装辅助服务临时使用 UID/GID 33 后无法恢复的问题。来源见 [iDroid #39](https://github.com/tiann/iDroid/pull/39)。
 - **桌面显示。** 在 `corot` 的 Redmi K60 至尊版上，iOS 软件绘制的画面以 BGRA 原始像素传给 Android。首帧发全屏，后续发送首个和最后一个变化行之间的像素，相同画面跳过。Android 硬件 Canvas 处理颜色转换及缩放。全屏滑动仍可能需要传输整帧。在 `files/ikernel.log` 中查找 `panel negotiated K60U` 可确认启用；使用 `--log frames` 可查看字节数和更新帧数。
+- **K60U 软件绘制。** 0.1.2 在 GPU 探测失败时请求 780 × 1688 和 30 Hz，保持原屏宽高比。Android 在下一次屏幕刷新时显示最新收到的画面。可在应用的 `files` 下创建空文件 `full-size-panel`，重启来宾恢复原尺寸。日志中的 `actual software surface` 是实际来宾帧尺寸，`panel BGRA` 给出传输帧数、字节数和统计时长。
+- **电量。** Android 将实际电量、充电和插电状态写入 `files/host-battery-v1`，来宾通过 `IOPMPowerSource` 读取。来宾首次读取时记录 `power source: guest read Android battery`。Android 省电模式和最近一次温控状态单独记录在 `files/host-power-state.txt`。
 - **Metal。** 原厂 Mali-G715 驱动缺少当前翻译器依赖的 `shaderInt64`、`VK_EXT_robustness2` 等能力。此版本在设备探测失败时保留 iOS 软件绘制。小米 15S Pro 的 G925 实验补丁只对它对应的设备和驱动生效，来源见 [iDroid #24](https://github.com/tiann/iDroid/pull/24)。
 - **验证。** 用 Android arm64 的 `vmcopytest` 在 QEMU 用户态运行，测试共享写入和安装服务身份恢复。用 `c++ -std=c++20 -O2 -Ikernel tests/host/scanouttest.cpp -o /tmp/scanouttest && /tmp/scanouttest` 检查局部像素、重复画面、尺寸变化、重连。Rust 测试 `tests::floor::k60_ultra_reported_features_select_guest_software_rendering` 重放该设备报告的能力差异。模拟结果不表示实机帧率。
 - **测试 APK 的构建。** Android 内核兼容层、显示 JNI、固件准备程序和 GPU 主机及其 Rust 库从源码编译。iOS 来宾侧的音频驱动、安装守护程序、Metal 插件取自上游 v0.1 APK。应用首次启动时自行准备 Apple 固件。此分支未在 K60 至尊版上完成开机回归。

@@ -38,6 +38,7 @@ final class Kernel {
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
+        HostBattery.start(c);
         if (process != null && process.isAlive()) return State.RUNNING;
         if (panelAnswers()) return State.RUNNING;
         killAll();  // what is left of a boot that no longer serves the panel
@@ -49,7 +50,13 @@ final class Kernel {
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
-        cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
+        java.util.List<String> gpuArgs = Gpu.start(c, home);
+        cmd.addAll(gpuArgs);
+        if (gpuArgs.isEmpty() && Gpu.isK60Ultra() && !new File(home, "full-size-panel").exists()) {
+            cmd.add("--compact-panel");
+            cmd.add("--refresh");
+            cmd.add("30");
+        }
         cmd.addAll(lines(new File(home, "ikernel.args")));
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

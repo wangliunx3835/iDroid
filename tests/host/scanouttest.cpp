@@ -12,6 +12,8 @@ static void check(bool ok, const char* what) {
   if (!ok) { std::fprintf(stderr, "scanouttest: %s\n", what); std::exit(1); }
 }
 
+static void motion(int width, int height);
+
 int main() {
   ScanoutRows sender;
   uint8_t padded[32] = {};
@@ -28,7 +30,13 @@ int main() {
   check(reconnected.update(padded, 2, 2, 16) && reconnected.first == 0 && reconnected.end == 2,
         "reconnect starts with a full frame");
 
-  constexpr int width = 1170, height = 2532, frames = 60, icon = 96;
+  motion(1170, 2532);
+  motion(780, 1688);
+}
+
+static void motion(int width, int height) {
+  ScanoutRows sender;
+  constexpr int frames = 60, icon = 96;
   std::vector<uint32_t> source(width * height), display(width * height);
   size_t transferred = 0;
   for (int step = 0; step < frames; ++step) {
@@ -45,6 +53,6 @@ int main() {
     check(!sender.update(reinterpret_cast<const uint8_t*>(source.data()), width, height, width * 4),
           "stationary frame produces no payload");
   }
-  std::printf("%d exact frames; %zu BGRA payload bytes vs %zu full-frame bytes\n",
-              frames, transferred, size_t(frames) * width * height * 4);
+  std::printf("%dx%d: %d exact frames; %zu BGRA payload bytes vs %zu full-frame bytes\n",
+              width, height, frames, transferred, size_t(frames) * width * height * 4);
 }

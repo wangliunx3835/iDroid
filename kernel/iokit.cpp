@@ -22,6 +22,7 @@
 
 #include "gpu.h"
 #include "hostlink.h"
+#include "host_battery.h"
 #include "iosurface.h"
 #include "ipc.h"
 #include "log.h"
@@ -60,7 +61,8 @@ constexpr int32_t kIOReturnNoSpace = static_cast<int32_t>(0xe00002db);
 constexpr uint32_t kWrappedKeyMagic = 0x574b4449;  // 'IDKW': AppleKeyStore wrapped keys
 
 // The built-in panel the framebuffer service reports (iPhone14,7).
-constexpr uint32_t kPanelWidth = 1170, kPanelHeight = 2532, kPanelPpi = 460;
+struct PanelGeometry { uint32_t width, height, ppi; };
+constexpr PanelGeometry kNativePanel{1170, 2532, 460}, kCompactPanel{780, 1688, 307};
 bool g_panel_on = true;  // as iBoot leaves it, showing the logo
 
 // ---- values (OSObject trees) ---------------------------------------------------------------
@@ -470,6 +472,64 @@ void add_accelerator() {
   g_nodes.push_back(std::move(n));
 }
 
+int g_battery_node = -1;
+std::string battery_file() { return std::string(path::root()) + "/../host-battery-v1"; }
+
+void add_host_battery() {
+  BatterySample sample;
+  if (!read_battery(battery_file().c_str(), &sample)) return;
+  uint64_t top = 0;
+  int parent = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    top = std::max(top, g_nodes[i].id);
+    if (g_nodes[i].cls == "AppleARMPE") parent = static_cast<int>(i);
+  }
+  Node n;
+  n.name = n.cls = "AppleSmartBattery";
+  n.chain = {n.cls, "IOPMPowerSource", "IOService", "IORegistryEntry", "OSObject"};
+  n.id = top + 1;
+  n.parent = parent;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  Value cls;
+  cls.t = Value::kString;
+  cls.s = n.cls;
+  n.props.dict.emplace_back("IOClass", cls);
+  g_battery_node = static_cast<int>(g_nodes.size());
+  g_nodes[parent].children.push_back(g_battery_node);
+  g_nodes.push_back(std::move(n));
+}
+
+Value battery_properties() {
+  Value props = g_nodes[g_battery_node].props;
+  BatterySample sample;
+  if (!read_battery(battery_file().c_str(), &sample)) return props;
+  auto flag = [&](const char* key, bool value) {
+    Value v;
+    v.t = Value::kBool;
+    v.b = value;
+    props.dict.emplace_back(key, std::move(v));
+  };
+  auto number = [&](const char* key, int value) {
+    Value v;
+    v.t = Value::kNumber;
+    v.bits = 32;
+    v.num = value;
+    props.dict.emplace_back(key, std::move(v));
+  };
+  flag("BatteryInstalled", sample.present);
+  flag("IsCharging", sample.charging);
+  flag("ExternalConnected", sample.plugged);
+  flag("ExternalChargeCapable", sample.plugged);
+  flag("FullyCharged", sample.full);
+  number("CurrentCapacity", sample.percent);
+  number("MaxCapacity", 100);
+  // Report one read per process to distinguish a published battery from a guest actually reading it.
+  if (!said_before(0x504742415454ull))
+    logf("power source: guest read Android battery %d%% plugged=%d charging=%d", sample.percent, sample.plugged, sample.charging);
+  return props;
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -493,6 +553,7 @@ void load() {
   if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
   add_node(root, -1);
   add_accelerator();
+  add_host_battery();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
@@ -1167,7 +1228,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // A contact that begins at the rim of the sensor is a finger coming in over the edge
   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
   // only recognized for touches that began that way. 2 mm of the panel count as the rim.
-  constexpr float kRimX = 2.0f / 25.4f * kPanelPpi / kPanelWidth, kRimY = 2.0f / 25.4f * kPanelPpi / kPanelHeight;
+  constexpr float kRimX = 2.0f / 25.4f * kNativePanel.ppi / kNativePanel.width, kRimY = 2.0f / 25.4f * kNativePanel.ppi / kNativePanel.height;
   if (phase == 0 && (f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY)) change |= kFromEdgeTip;
   bool any = false;
   for (auto& g : g_fingers) any |= g.down;
@@ -1492,7 +1553,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (!need_node()) return true;
       std::string nm = rd.cstr();
       uint32_t cap = rd.u32();
-      const Value* v = g_nodes[node].props.get(nm.c_str());
+      Value battery;
+      const Value& props = node == g_battery_node ? (battery = battery_properties()) : g_nodes[node].props;
+      const Value* v = props.get(nm.c_str());
       std::string bytes;
       if (!v || !prop_bytes(*v, &bytes)) { out.ret = v ? kIOReturnBadArgument : kIOReturnNotFound; return true; }
       if (bytes.size() > cap) bytes.resize(cap);
@@ -1513,8 +1576,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         options = rd.u32();
       }
       const Value* v = nullptr;
-      for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1)
-        v = g_nodes[c].props.get(nm.c_str());
+      Value battery;
+      for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1) {
+        const Value& props = c == g_battery_node ? (battery = battery_properties()) : g_nodes[c].props;
+        v = props.get(nm.c_str());
+      }
       // Once a process for each: the compositor asks its display for two of them (underrun,
       // IdleState) every few frames.
       if (log_on(Log::kMissing) &&
@@ -1550,7 +1616,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
     }
     case 2811: case 2878: case 2888: {  // get_properties (XML), _bin, _bin_buf(buf, bufsize)
       if (!need_node()) return true;
-      Value all = g_nodes[node].props;
+      Value all = node == g_battery_node ? battery_properties() : g_nodes[node].props;
       if (all.t != Value::kDict) all.t = Value::kDict;
       std::vector<uint8_t> bytes;
       if (rq.id == 2811) {
@@ -1786,15 +1852,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           inband_out = static_cast<uint32_t>(so.size());
         }
       } else if (cls == "IOMobileFramebufferShim") {
-        // The panel of iPhone14,7: 1170 x 2532 at 460 ppi. Everything else answers
-        // success with zeros.
+        const auto& panel = hostlink::g_compact_panel ? kCompactPanel : kNativePanel;
+        // The compact mode changes pixel density while retaining the original physical area.
         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
-          oscal[0] = kPanelWidth;
-          oscal[1] = kPanelHeight;
+          oscal[0] = panel.width;
+          oscal[1] = panel.height;
         } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
-          oscal[0] = kPanelPpi;
+          oscal[0] = panel.ppi;
         } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: mm, two floats
-          float mm[2] = {kPanelWidth * 25.4f / kPanelPpi, kPanelHeight * 25.4f / kPanelPpi};
+          float mm[2] = {kNativePanel.width * 25.4f / kNativePanel.ppi, kNativePanel.height * 25.4f / kNativePanel.ppi};
           memcpy(obytes.data(), mm, 8);
         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
           g_panel_on = scalars[0] != 0;

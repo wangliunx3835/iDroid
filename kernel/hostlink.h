@@ -43,6 +43,7 @@ namespace idroid::hostlink {
 
 inline constexpr int kDefaultPort = 28462;
 extern int g_port;        // --panel-port; 0: no socket
+extern bool g_compact_panel;
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 struct Input {
