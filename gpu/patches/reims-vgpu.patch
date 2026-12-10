@@ -2233,10 +2233,10 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..03d3ebe2eff6ddb0562a8294c376cc56
 +}
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain/panel.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain/panel.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..acaf9252cf6b14eae754554a051c970333370c37
+index 0000000000000000000000000000000000000000..819112208e1d1a00c3b404e7fe71210f2d419f9d
 --- /dev/null
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain/panel.rs
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,522 @@
 +//! Direct gralloc presentation on Android. Each slot is owned by Vulkan during the
 +//! draw and by the display from the release barrier until the last layer releases it.
 +use super::*;
@@ -2263,6 +2263,15 @@ index 0000000000000000000000000000000000000000..acaf9252cf6b14eae754554a051c9703
 +#[link(name = "android")]
 +unsafe extern "C" {
 +    fn AHardwareBuffer_allocate(desc: *const Description, out: *mut *mut AHardwareBuffer) -> i32;
++    fn AHardwareBuffer_describe(buffer: *const AHardwareBuffer, desc: *mut Description);
++    fn AHardwareBuffer_lock(
++        buffer: *mut AHardwareBuffer,
++        usage: u64,
++        fence: i32,
++        rect: *const libc::c_void,
++        addr: *mut *mut libc::c_void,
++    ) -> i32;
++    fn AHardwareBuffer_unlock(buffer: *mut AHardwareBuffer, fence: *mut i32) -> i32;
 +    fn AHardwareBuffer_release(buffer: *mut AHardwareBuffer);
 +}
 +type Busy = unsafe extern "C" fn(*mut AHardwareBuffer) -> i32;
@@ -2458,6 +2467,81 @@ index 0000000000000000000000000000000000000000..acaf9252cf6b14eae754554a051c9703
 +        }
 +        Ok(s)
 +    }
++
++    // Exercise the exact imported image, layout transitions and external consumer view.
++    // Only this disposable slot is CPU-read, once, before any guest frame is submitted.
++    fn verify_linear_draw(&self, device: &RtObj<RtDevice>) -> Result<(), Refused> {
++        let tex = self.texture.as_ref().unwrap().rt();
++        let queue = device
++            .rt()
++            .new_command_queue(1)
++            .map_err(|e| Refused(format!("panel color check queue: {e}")))?;
++        let semaphore = unsafe {
++            self.vk
++                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
++        }
++        .map_err(|e| refused("panel color check semaphore", e))?;
++        let rendered = (|| -> Result<bool, rt::Error> {
++            let cb = queue.command_buffer()?;
++            unsafe { tex.drawable_acquired()? };
++            let mut pass = rt::RenderPassDescriptor::default();
++            let color = &mut pass.color_attachments[0];
++            color.texture = Some(tex.clone());
++            color.load_action = rt::LoadAction::Clear;
++            color.store_action = rt::StoreAction::Store;
++            color.clear_color = rt::ClearColor {
++                red: 1.0,
++                green: 0.0,
++                blue: 1.0,
++                alpha: 1.0,
++            };
++            cb.render_command_encoder(&pass)?.end_encoding();
++            unsafe { cb.present_drawable(tex, semaphore)? };
++            cb.commit()?;
++            cb.wait_until_completed()?;
++            Ok(cb.status() == rt::CommandBufferStatus::Completed)
++        })();
++        if rendered.is_err()
++            && !device.is_lost()
++            && let Ok(flush) = queue.command_buffer()
++            && flush.commit().is_ok()
++        {
++            let _ = flush.wait_until_completed();
++        }
++        unsafe { self.vk.destroy_semaphore(semaphore, None) };
++        if !rendered.map_err(|e| Refused(format!("panel color check draw: {e}")))? {
++            return Err(Refused("panel color check draw did not complete".into()));
++        }
++        let mut desc = Description::default();
++        unsafe { AHardwareBuffer_describe(self.buffer, &mut desc) };
++        if desc.format != 1 || desc.width < 3 || desc.height < 3 || desc.stride < desc.width {
++            return Err(Refused("panel color check: invalid RGBA layout".into()));
++        }
++        let mut data = std::ptr::null_mut();
++        let locked =
++            unsafe { AHardwareBuffer_lock(self.buffer, 3, -1, std::ptr::null(), &mut data) };
++        if locked != 0 {
++            return Err(Refused(format!("panel color check read lock: {locked}")));
++        }
++        let mut matches = 0;
++        if !data.is_null() {
++            for y in [0, desc.height / 2, desc.height - 1] {
++                for x in [0, desc.width / 2, desc.width - 1] {
++                    let offset = 4 * (y as usize * desc.stride as usize + x as usize);
++                    let pixel = unsafe { data.cast::<u8>().add(offset).cast::<[u8; 4]>().read() };
++                    matches += usize::from(pixel == [255, 0, 255, 255]);
++                }
++            }
++        }
++        let unlock = unsafe { AHardwareBuffer_unlock(self.buffer, std::ptr::null_mut()) };
++        if matches != 9 || unlock != 0 {
++            return Err(Refused(format!(
++                "panel color check: {matches}/9 pixels, unlock {unlock}"
++            )));
++        }
++        eprintln!("PrismGuest: imported linear panel GPU color check passed (9/9)");
++        Ok(())
++    }
 +}
 +
 +// FIFO delivery preserves commit order even when the GPU retires several frames
@@ -2538,8 +2622,13 @@ index 0000000000000000000000000000000000000000..acaf9252cf6b14eae754554a051c9703
 +            Slot::new(device, w, h, true)
 +        })?;
 +        let linear = first.linear;
-+        slots.push(first);
-+        for _ in 1..4 {
++        if linear {
++            first.verify_linear_draw(device)?;
++            drop(first);
++        } else {
++            slots.push(first);
++        }
++        for _ in slots.len()..4 {
 +            slots.push(Slot::new(device, w, h, linear)?);
 +        }
 +        let submit = unsafe { std::mem::transmute::<*mut libc::c_void, Submit>(submit) };
@@ -2960,10 +3049,10 @@ index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb5109631
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c607606aedc96be1708a87f91dfe0da8875d5d24
+index 0000000000000000000000000000000000000000..5f11ebf99601527e02ca4b5be04d956430ee2ee1
 --- /dev/null
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,368 @@
 +//! The window on Android: the host's own `ANativeWindow`, which a display is drawn into through
 +//! a Vulkan swapchain over it.
 +//!
@@ -3076,6 +3165,14 @@ index 0000000000000000000000000000000000000000..c607606aedc96be1708a87f91dfe0da8
 +    }
 +}
 +
++// Direct GPU presentation uses gralloc slots of a fixed size. The staging
++// ANativeWindow is not the producer of those buffers and may report zero.
++fn panel_pixels() -> Option<(u32, u32)> {
++    std::env::var_os("PRISMGUEST_NATIVE_PANEL")?;
++    let dimension = |key| std::env::var(key).ok()?.parse::<u32>().ok().filter(|&n| n > 0);
++    Some((dimension("PRISMGUEST_PANEL_WIDTH")?, dimension("PRISMGUEST_PANEL_HEIGHT")?))
++}
++
 +impl Drop for NativeWindow {
 +    fn drop(&mut self) {
 +        // SAFETY: the reference this took at its make.
@@ -3148,7 +3245,7 @@ index 0000000000000000000000000000000000000000..c607606aedc96be1708a87f91dfe0da8
 +pub unsafe fn set_native_window(window: *mut c_void) {
 +    // SAFETY: the caller's.
 +    let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
-+    let pixels = window.as_ref().map(NativeWindow::pixels);
++    let pixels = window.as_ref().map(|w| panel_pixels().unwrap_or_else(|| w.pixels()));
 +    let before = std::mem::replace(&mut *GIVEN.lock(), Given { window, pixels });
 +    // The release of one no display took, with the lock let go of.
 +    drop(before);
@@ -3247,6 +3344,11 @@ index 0000000000000000000000000000000000000000..c607606aedc96be1708a87f91dfe0da8
 +fn run(window: &Window, native: NativeWindow) {
 +    let surface = window.surface();
 +    let mut presenting = Presenting::new(window.port());
++    let panel = panel_pixels();
++    if let Some((w, h)) = panel {
++        let (nw, nh) = native.pixels();
++        eprintln!("PrismGuest: panel draw extent {w}x{h}, staging window {nw}x{nh}");
++    }
 +    let mut retry = false;
 +    while surface.next(retry) {
 +        retry = false;
@@ -3262,7 +3364,7 @@ index 0000000000000000000000000000000000000000..c607606aedc96be1708a87f91dfe0da8
 +            };
 +            presenting.make(|| sink.presenter(&native), || None);
 +        }
-+        let (width, height) = native.pixels();
++        let (width, height) = panel.unwrap_or_else(|| native.pixels());
 +        let layout = geometry::layout(
 +            (f64::from(width), f64::from(height)),
 +            1.0,

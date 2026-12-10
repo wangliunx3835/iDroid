@@ -29,7 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * over the rim of this screen is at the panel's edge (how iOS tells edge swipes such as
  * the one that goes Home). If iOS turns the panel off, a touch is the side button.
  *
- * While iOS is not there the panel shows the boot animation instead. It starts when iOS
+ * K60 Ultra shows the first complete guest buffer as soon as it arrives.
+ * On other devices, while iOS is not there the panel shows the boot animation instead. It starts when iOS
  * has been missing for a moment (so not when the app comes back to a running system), plays
  * its story once and holds its last picture, and stays until iOS's Home Screen is up, so
  * iOS's own boot screen (the Apple logo) never shows; then the panel fades in over it. A touch
@@ -220,7 +221,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (lock) {
             long now = SystemClock.uptimeMillis();
             boolean up = up(now);
-            moving = surfaceReady && (splashStart == 0 ? !up
+            moving = surfaceReady && !guestBootVisible() && (splashStart == 0 ? !up
                     : splashFade != 0 || up || now - splashStart < (long) (BootAnimation.INTRO * 1000));
         }
         if (moving && !ticking) {
@@ -239,6 +240,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * the animation's state moved on to then. Holds lock.
      */
     private float iosShown(long now) {
+        if (guestBootVisible()) {
+            splashStart = splashFade = 0;
+            return 1f;
+        }
         if (!up(now)) {
             splashFade = 0;
             if (splashStart == 0 && now - downSince >= SPLASH_AFTER_MS) splashStart = now;
@@ -268,8 +273,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return connected && (ready || now - connectedAt >= READY_AT_LATEST_MS);
     }
 
+    private boolean guestBootVisible() {
+        return Gpu.isK60Ultra() && (DisplayLink.hasGuestBuffer(this) || (connected && frame != null));
+    }
+
     /** iosShown without moving anything on. Holds lock. */
     private float shown(long now) {
+        if (guestBootVisible()) return 1f;
         if (splashStart == 0) return up(now) ? 1 : 0;  // not yet started: black
         return splashFade == 0 ? 0 : Math.min(1, (float) (now - splashFade) / SPLASH_FADE_MS);
     }
@@ -376,6 +386,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (link != source) return;
             long now = SystemClock.uptimeMillis();
             boolean wasUp = up(now);
+            if (!isConnected) frame = null;
             connected = isConnected;
             connectedAt = now;
             if (wasUp) downSince = now;
@@ -518,7 +529,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     boolean showsIos() {
         if (link == null || !panelOn || waking) return false;
         synchronized (lock) {
-            return connected && splashStart == 0;
+            return connected && (splashStart == 0 || guestBootVisible());
         }
     }
 
@@ -563,7 +574,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) gestureDownNs = System.nanoTime();
         synchronized (lock) {
-            if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
+            if (splashStart != 0 && !guestBootVisible()) {  // the animation covers the panel: iOS gets no touch it cannot show
                 if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
                     splashFade = SystemClock.uptimeMillis();  // iOS is up: one cuts the story short
                     post(this::keepMoving);

@@ -18,6 +18,7 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -60,6 +61,11 @@ static int64_t g_frames;                      // frames the host has sent, all t
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_raw;
+static int g_show_guest_boot;  // a completed guest buffer may show before SpringBoard is ready
+static uint64_t g_received, g_applied, g_visible_applied, g_completed;
+static int g_last_power, g_last_width, g_last_height;
+static float g_last_alpha;
+
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
 static uint32_t g_on_screen_seq;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
@@ -135,6 +141,7 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   if (shown->counts_frame) {
     int64_t ns = ASurfaceTransactionStats_getLatchTime(stats);
     pthread_mutex_lock(&g_lock);
+    if (shown->generation == g_generation && shown->layer == g_layer) ++g_completed;
     if (shown->generation == g_generation && shown->layer == g_layer && ns > 0 && g_new_series) {
       g_latch_next = g_latch_count = 0;
       g_new_series = 0;
@@ -169,24 +176,29 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   finish_release(shown);
 }
 
-static void release_previous(ASurfaceTransaction* t, int counts_frame) {
-  if (!g_on_screen && !counts_frame) return;
+static void watch_transaction(ASurfaceTransaction* t, int has_previous, int counts_frame) {
+  if (!has_previous && !counts_frame) return;
   struct Shown* shown = calloc(1, sizeof *shown);
   shown->generation = g_generation;
   shown->counts_frame = counts_frame;
-  shown->has_previous = g_on_screen;
+  shown->has_previous = has_previous;
   shown->replaced_seq = g_on_screen_seq;
   shown->layer = g_layer;
   ++g_layer->holds;
   ASurfaceTransaction_setOnComplete(t, shown, on_complete);
 }
 
-// Shows or hides the layer, and how much (g_lock held, g_layer there).
+static float panel_alpha(void) { return g_show_guest_boot ? 1.f : g_alpha; }
+
+static int can_show_buffer(void) {
+  return g_layer && !g_raw && g_shown && g_width > 0 && g_height > 0 && panel_alpha() > 0;
+}
+
 static void set_shown(ASurfaceTransaction* t) {
-  int visible = !g_raw && g_shown && g_on_screen && g_alpha > 0;
+  int visible = g_on_screen && can_show_buffer();
   ASurfaceTransaction_setVisibility(t, g_layer->control,
                                     visible ? ASURFACE_TRANSACTION_VISIBILITY_SHOW : ASURFACE_TRANSACTION_VISIBILITY_HIDE);
-  if (visible) ASurfaceTransaction_setBufferAlpha(t, g_layer->control, g_alpha);
+  if (visible) ASurfaceTransaction_setBufferAlpha(t, g_layer->control, panel_alpha());
 }
 
 // Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it.
@@ -204,7 +216,11 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
     if (g_width > 0 && g_height > 0)
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
-    release_previous(t, g_shown && g_alpha > 0);
+    int visible = can_show_buffer();
+    watch_transaction(t, g_on_screen, visible);
+    ++g_applied;
+    if (visible) ++g_visible_applied;
+    g_last_power = g_shown; g_last_alpha = panel_alpha(); g_last_width = g_width; g_last_height = g_height;
     g_on_screen = 1;
     g_on_screen_seq = seq;
     g_frame_width = width, g_frame_height = height;
@@ -227,7 +243,9 @@ static void serve(int fd) {
   pthread_mutex_lock(&g_lock);
   g_client = fd;
   g_latch_next = g_latch_count = 0;
-  g_latch_total = 0;
+  g_latch_total = g_received = g_applied = g_visible_applied = g_completed = 0;
+  g_last_power = g_last_width = g_last_height = 0;
+  g_last_alpha = 0;
   ++g_generation;
   g_on_screen = 0;
   send_showing();
@@ -281,6 +299,7 @@ static void serve(int fd) {
       struct Buffer* b = NULL;
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
+      ++g_received;
       if (b) {
         g_raw = 0;
         ++g_frames;
@@ -332,19 +351,21 @@ static void* listen_main(void* arg) {
 }
 
 // The surface the layer lies on (null: none), from the panel's view.
-JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface) {
+JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface, jboolean show_guest_boot) {
   (void)cls;
   pthread_mutex_lock(&g_lock);
   if (g_layer) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     ASurfaceTransaction_reparent(t, g_layer->control, NULL);
-    release_previous(t, 0);
+    watch_transaction(t, g_on_screen, 0);
     ASurfaceTransaction_apply(t);
     ASurfaceTransaction_delete(t);
     layer_drop(g_layer);
   }
   if (g_window) ANativeWindow_release(g_window);
   g_layer = NULL;
+  g_show_guest_boot = show_guest_boot;
+  g_width = g_height = 0;  // geometry belongs to the new SurfaceView
   g_window = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
   ASurfaceControl* control = g_window ? ASurfaceControl_createFromWindow(g_window, "iDroid panel") : NULL;
   if (control) {
@@ -390,6 +411,7 @@ JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setPanel(JNIEnv* en
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
+  const int was_visible = g_on_screen && can_show_buffer();
   g_left = left, g_top = top, g_width = width, g_height = height;
   g_shown = on;
   if (g_layer) {
@@ -398,6 +420,10 @@ JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setPanel(JNIEnv* en
       ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
       ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+    }
+    if (!was_visible && g_on_screen && can_show_buffer()) {
+      watch_transaction(t, 0, 1);  // reveal of a previously hidden, stationary buffer
+      ++g_visible_applied;
     }
     set_shown(t);
     ASurfaceTransaction_apply(t);
@@ -414,15 +440,40 @@ JNIEXPORT void JNICALL Java_dev_prismguest_panel_DisplayLink_setAlpha(JNIEnv* en
   if (alpha > 1) alpha = 1;
   pthread_mutex_lock(&g_lock);
   if (alpha != g_alpha) {
+    const int was_visible = g_on_screen && can_show_buffer();
     g_alpha = alpha;
     if (g_layer) {
       ASurfaceTransaction* t = ASurfaceTransaction_create();
+      if (!was_visible && g_on_screen && can_show_buffer()) {
+        watch_transaction(t, 0, 1);
+        ++g_visible_applied;
+      }
       set_shown(t);
       ASurfaceTransaction_apply(t);
       ASurfaceTransaction_delete(t);
     }
   }
   pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_prismguest_panel_DisplayLink_hasGuestBuffer(JNIEnv* env, jclass cls) {
+  (void)env; (void)cls;
+  pthread_mutex_lock(&g_lock);
+  int active = g_layer && g_on_screen && !g_raw;
+  pthread_mutex_unlock(&g_lock);
+  return active ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_prismguest_panel_DisplayLink_presentationState(JNIEnv* env, jclass cls) {
+  (void)cls;
+  char line[320];
+  pthread_mutex_lock(&g_lock);
+  snprintf(line, sizeof line, "Boot display: received=%llu applied=%llu visible transactions=%llu completed visible=%llu; last buffer power=%d alpha=%.2f geometry=%dx%d; current surface=%d",
+           (unsigned long long)g_received, (unsigned long long)g_applied,
+           (unsigned long long)g_visible_applied, (unsigned long long)g_completed,
+           g_last_power, g_last_alpha, g_last_width, g_last_height, g_layer != NULL);
+  pthread_mutex_unlock(&g_lock);
+  return (*env)->NewStringUTF(env, line);
 }
 
 // How many frames the host has sent: the panel tells from them when iOS's screen moves.

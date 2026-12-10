@@ -31,7 +31,7 @@ final class DisplayLink {
     static synchronized void surface(PanelView view, Surface surface) {
         if (!LOADED || (surface == null && owner != view)) return;
         owner = surface == null ? null : view;
-        setSurface(surface);
+        setSurface(surface, surface != null && Gpu.isK60Ultra());
     }
 
     /** The panel's rectangle on that surface, and whether the panel is on. */
@@ -56,7 +56,12 @@ final class DisplayLink {
 
     static native boolean copyBgraRows(android.graphics.Bitmap target, byte[] source, int first, int rows, int packedSize);
 
-    private static native void setSurface(Surface surface);
+    private static native void setSurface(Surface surface, boolean showGuestBoot);
+    private static native boolean hasGuestBuffer();
+    static synchronized boolean hasGuestBuffer(PanelView view) {
+        return view == owner && LOADED && hasGuestBuffer();
+    }
+    static native String presentationState();
 
     private static native void setFrameRate(float hz);
 

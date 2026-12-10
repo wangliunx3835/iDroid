@@ -1103,15 +1103,21 @@ void* show_swaps(void*) {
       if (swap.source_base) iosurface::unhold(swap.surface);
       if (!published) ++missed;
       const auto now = frames_now_ms();
-      if ((!published && missed <= 4) || now - last_report >= 5000) {
-        logf("panel: swap %u surface %u ready %d published %d; hardware %u retained %u dropped %u, waits %zu releases %zu at %llu ms",
-             swap.id, swap.surface, ready, published, hardware, captured, missed, swap.waits.size(), swap.signals.size(),
+      if ((published && hardware + captured <= 3) || (!published && missed <= 4) || now - last_report >= 5000) {
+        logf("panel: swap %u surface %u ready %d published %d; hardware %u retained %u dropped %u, waits %zu releases %zu pending previous %zu producer fenced %d copied %d at %llu ms",
+             swap.id, swap.surface, ready, published, hardware, captured, missed, swap.waits.size(), swap.signals.size(), shown.size(), swap.source_fenced, copied,
              static_cast<unsigned long long>(now));
         last_report = now;
       }
-      // Even a dropped frame has no display reader of its source. The last
-      // successfully captured frame remains available when Android reconnects.
-      if (!published) {
+      // A ready no-layer swap retires the preceding source. A native copy
+      // can stay on screen. If the host still borrows the old source, first
+      // switch it off that source and wait for its acknowledgement.
+      bool retired_empty = ready && swap.surface == 0;
+      if (retired_empty && !shown.empty() && g_front_on_host.load()) {
+        retired_empty = gpu::present_surface(0);
+        if (retired_empty) g_front_on_host.store(false);
+      }
+      if (!published && !retired_empty) {
         for (const SwapEvent& e : swap.signals) gpu::event_signal(e.name, e.value);
         continue;  // the previous image is still on screen
       }

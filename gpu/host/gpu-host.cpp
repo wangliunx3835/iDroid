@@ -2600,8 +2600,10 @@ class Host {
       if (result != kIOReturnSuccess) return result;
       if (status_of(reply) == RGFX_STATUS_OK) {
         if (surface) display_out_->select_native(true);
-        // Fenced requests are answered only after this draw has stopped reading its source.
-        if (producer_ready && getenv("PRISMGUEST_NATIVE_PANEL")) *copied = 1;
+        // In native-panel mode every nonempty transaction waits for the window
+        // draw to release its source. Producer waits affect when the draw starts,
+        // not whether it still reads the source after this exact reply.
+        if (surface && getenv("PRISMGUEST_NATIVE_PANEL")) *copied = 1;
         return kIOReturnSuccess;
       }
       display_out_->select_native(false);

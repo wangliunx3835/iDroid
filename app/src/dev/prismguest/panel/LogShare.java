@@ -131,11 +131,13 @@ final class LogShare {
             for (int i = 0; i < 4096 && (line = r.readLine()) != null; i++) {
                 if (line.contains("GPU direct AHardwareBuffer panel")
                         || line.contains("direct AHardwareBuffer initialization failed")
-                        || line.contains("native panel: first completed Vulkan draw"))
+                        || line.contains("native panel: first completed Vulkan draw")
+                        || line.contains("panel color check") || line.contains("panel draw extent"))
                     s.append(line).append('\n');
             }
         } catch (IOException ignored) {}
         if (!DisplayLink.LOADED) return s.append("Hardware buffer display unavailable\n").toString();
+        s.append(DisplayLink.presentationState()).append('\n');
         long[] a = DisplayLink.latchHistory();
         s.append("GPU layer target ").append(a[1]).append(" Hz; visible distinct latch timestamps ")
                 .append(a[0]).append("\nSurfaceFlinger latch intervals (ms, recent visible layer):");
