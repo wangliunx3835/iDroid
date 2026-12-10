@@ -27,6 +27,7 @@
 
 namespace idroid::hostlink {
 int g_port = kDefaultPort;
+bool g_copy_gpu_swaps = false;
 int g_refresh_hz = 60;
 namespace {
 
@@ -122,9 +123,13 @@ void* touch_main(void* arg) {
     }
     if (InputSink sink = g_sink.load()) {
       sink(in);
-      if (in.kind == Input::kTouch && in.b == 2)
-        logf("panel input: delivered release %u, guest input timestamp %llu", ++releases,
-             static_cast<unsigned long long>(in.time_ns));
+      if (in.kind == Input::kTouch && in.b == 2) {
+        pthread_mutex_lock(&g_lock);
+        const auto changes = g_changes;
+        pthread_mutex_unlock(&g_lock);
+        logf("panel input: delivered release %u, guest input timestamp %llu, frame changes %u", ++releases,
+             static_cast<unsigned long long>(in.time_ns), changes);
+      }
     }
   }
   Input ended{};

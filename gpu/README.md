@@ -265,8 +265,9 @@ invariants, and performance analysis.
 - Video: a YCbCr `444f` plane texture samples a wrong green on Adreno, and the K60U port supports
   single-sample `RGB84442P` IOSurface targets through two Vulkan color attachments (R8 for Y,
   RG8 for CbCr). Clear, draw, source-over blend and later sampling are covered by decoder tests.
-  A fragment reading the same RGB84442P attachment mid-pass, dual-source blending, and RGB
-  constant-color blend factors are still refused.
+  The single-sample 2D framebuffer fetch reads both planes on a device supporting feedback
+  loops. Decoder tests verify the fetched pixels and the backing bytes. Dual-source blending
+  and RGB constant-color blend factors are still refused.
 - In `gpu-host`: surface seeds and refills, dormant blocks and the copying form of the
   surface block call are not offered.
 - The library's own tests on the Adreno 840: 2850 of 2871 passed when the port was made

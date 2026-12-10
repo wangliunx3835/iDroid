@@ -794,7 +794,9 @@ bool surface_ram(int* fd, uint64_t* size) {
   return true;
 }
 
-bool surface_lock(uint32_t id, bool read_only) { return any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u}) == 0; }
+bool surface_lock(uint32_t id, bool read_only, bool display) {
+  return any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u, display ? 1u : 0u}) == 0;
+}
 
 bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
 

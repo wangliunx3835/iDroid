@@ -3108,7 +3108,7 @@ index 9a668c16ba3d240809253ef82e3c8db107a5925d..22ff6f44edf179cda9c1533c6eb4b6fc
      use std::cell::Cell;
  
 diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
-index 31859d8435ceebf2c2f22436bf364b9441740ba6..76412928f509a25d4b673061996039eebfbd5531 100644
+index 31859d8435ceebf2c2f22436bf364b9441740ba6..c490be243971bdeae2feacc1a0cab5d5a14df782 100644
 --- a/crates/reims-vgpu/src/graphics/decode/mod.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
 @@ -245,7 +245,7 @@ pub(crate) mod worker;
@@ -3120,11 +3120,11 @@ index 31859d8435ceebf2c2f22436bf364b9441740ba6..76412928f509a25d4b673061996039ee
  pub(crate) use video::same_rate_mode;
  pub use video::{
      Decoded, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput,
-@@ -14791,6 +14791,134 @@ lacks {part}"
+@@ -14791,6 +14791,198 @@ lacks {part}"
          assert!(failed.is_empty(), "{}", failed.join("\n"));
      }
  
-+    fn widget_surface(side: usize, private: bool) {
++    fn widget_surface(side: usize, private: bool, fetch: bool) {
 +        use reims_vgpu_graphics::wire::RgfxSurfaceFacts;
 +        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 +        type P = reims_vgpu_vulkan::RtPlatform;
@@ -3155,7 +3155,20 @@ index 31859d8435ceebf2c2f22436bf364b9441740ba6..76412928f509a25d4b673061996039ee
 +        assert_eq!(dec.decode(&device, &make).unwrap(), Ok(()));
 +        dec.set_context(Some(1));
 +        let vs = super::draw_cost::fixture::<P>(&device, "render_vbuf");
-+        let fs = super::draw_cost::fixture::<P>(&device, "render_color");
++        let fs = if fetch {
++            let lib = device
++                .new_library(include_bytes!(
++                    "../../../../reims-vgpu-vulkan/metallibs/rounding.metallib"
++                ))
++                .unwrap()
++                .unwrap()
++                .unwrap();
++            lib.new_function(OnFault::Die, "fetch_float_fragment")
++                .unwrap()
++                .unwrap()
++        } else {
++            super::draw_cost::fixture::<P>(&device, "render_color")
++        };
 +        let pipeline = device
 +            .new_render_pipeline_state_full(&FullRenderPipelineDesc {
 +                colors: vec![(
@@ -3222,7 +3235,9 @@ index 31859d8435ceebf2c2f22436bf364b9441740ba6..76412928f509a25d4b673061996039ee
 +        for y in 0..side {
 +            for x in 0..side {
 +                let expected = if (8..24).contains(&x) && (8..24).contains(&y) {
-+                    if private {
++                    if fetch {
++                        [0., 128., 32., 255.]
++                    } else if private {
 +                        [255., 191., 176., 255.]
 +                    } else {
 +                        [255., 0., 128., 255.]
@@ -3243,13 +3258,62 @@ index 31859d8435ceebf2c2f22436bf364b9441740ba6..76412928f509a25d4b673061996039ee
 +    }
 +
 +    #[test]
++    fn on_vulkan_widget_fetch_reads_both_planes() {
++        widget_surface(32, false, true);
++    }
++
++    #[test]
++    fn on_vulkan_widget_multiple_targets_link() {
++        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
++        type P = reims_vgpu_vulkan::RtPlatform;
++        let (_dec, device) = surface_decoder::<P>();
++        let library = device
++            .new_library(include_bytes!(
++                "../../../../reims-vgpu-vulkan/metallibs/rounding.metallib"
++            ))
++            .unwrap()
++            .unwrap()
++            .unwrap();
++        let vs = library
++            .new_function(OnFault::Die, "sweep_vertex")
++            .unwrap()
++            .unwrap();
++        for shader in ["sweep_four_fragment", "fetch_seen_fragment"] {
++            let fs = library.new_function(OnFault::Die, shader).unwrap().unwrap();
++            for mask in [15, 0] {
++                let colors = [542, 105, 80]
++                    .into_iter()
++                    .enumerate()
++                    .map(|(i, pixel_format)| {
++                        (
++                            i as u64,
++                            ColorAttachmentDesc {
++                                pixel_format,
++                                write_mask: if i == 1 { mask } else { 15 },
++                                ..Default::default()
++                            },
++                        )
++                    })
++                    .collect();
++                let p = device
++                    .new_render_pipeline_state_full(&FullRenderPipelineDesc {
++                        colors,
++                        ..FullRenderPipelineDesc::new(&vs, Some(&fs))
++                    })
++                    .unwrap();
++                assert!(p.is_some(), "widget MRT {shader}, mask {mask}");
++            }
++        }
++    }
++
++    #[test]
 +    fn on_vulkan_rgb444_widget_draw_and_clear_reach_both_surface_planes() {
-+        widget_surface(32, false);
++        widget_surface(32, false, false);
 +    }
 +
 +    #[test]
 +    fn on_vulkan_rgb444_widget_private_512_square_blends_into_both_planes() {
-+        widget_surface(512, true);
++        widget_surface(512, true, false);
 +    }
 +
      /// On the Vulkan platform, a surface's copy that one context draws and another composites

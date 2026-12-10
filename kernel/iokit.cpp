@@ -23,6 +23,7 @@
 
 #include "gpu.h"
 #include "hostlink.h"
+#include "panel_frame.h"
 #include "host_battery.h"
 #include "iosurface.h"
 #include "ipc.h"
@@ -972,10 +973,24 @@ struct SwapEvent {
 struct Swap {
   uint32_t id = 0;
   uint32_t surface = 0;
+  iosurface::Props source_layout{};
+  void* source_base = nullptr;  // held between SwapEnd and presentation on the offscreen path
   std::vector<SwapEvent> waits, signals;
   uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
   bool blank = false;      // no swap: the panel is turned off, and shows no surface
 };
+// For the offscreen GPU path the panel owns completed pixels, so Android's
+// socket and the next SwapEnd are outside the lifetime of the guest's buffer.
+hostlink::PanelFrames g_panel_frames;
+thread_local std::shared_ptr<const hostlink::PanelFrame> t_panel_frame;
+bool retained_lock(hostlink::Picture* out) {
+  t_panel_frame = g_panel_frames.latest();
+  if (!t_panel_frame) return false;
+  *out = t_panel_frame->picture();
+  return true;
+}
+void retained_unlock() { t_panel_frame.reset(); }
+
 // How long a swap waits for its picture before it is shown as it is.
 constexpr uint32_t kSwapWaitMs = 1000;
 
@@ -1049,12 +1064,49 @@ void* show_swaps(void*) {
       continue;
     }
     const uint64_t taken_ms = frames_now_ms();
-    for (const SwapEvent& e : swap.waits)
-      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
-        ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
+    bool ready = true;
+    for (const SwapEvent& e : swap.waits) {
+      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) {
+        ready = false;
+        ILOG(kMissing, "framebuffer: swap %u timed out waiting for event %llu value %llu", swap.id,
              (unsigned long long)e.name, (unsigned long long)e.value);
+        if (hostlink::g_copy_gpu_swaps) break;
+      }
+    }
     bool copied = false;
-    if (swap.surface) present(swap.id, swap.surface, true, &copied);
+    if (hostlink::g_copy_gpu_swaps) {
+      static unsigned captured = 0, missed = 0;
+      static uint64_t last_report = 0;
+      bool published = false;
+      if (ready && swap.source_base) {
+        const auto& layout = swap.source_layout;
+        if (layout.width <= 8192 && layout.height <= 8192 && layout.bytes_per_element == 4 &&
+            iosurface::cpu_reads(swap.surface, true)) {
+          hostlink::Picture src{static_cast<const uint8_t*>(swap.source_base),
+                                uint32_t(layout.width), uint32_t(layout.height), layout.bytes_per_row};
+          if (g_panel_frames.publish(src, layout.alloc_size)) {
+            hostlink::set_scanout(retained_lock, retained_unlock);
+            hostlink::changed();
+            published = true;
+            if (++captured == 1) logf("panel: retained complete GPU swap %u, %ux%u", swap.id, src.width, src.height);
+          }
+        }
+      }
+      if (swap.source_base) iosurface::unhold(swap.surface);
+      if (!published) ++missed;
+      const auto now = frames_now_ms();
+      if ((!published && missed <= 4) || now - last_report >= 5000) {
+        logf("panel: swap %u surface %u ready %d published %d; retained %u dropped %u, waits %zu releases %zu at %llu ms",
+             swap.id, swap.surface, ready, published, captured, missed, swap.waits.size(), swap.signals.size(),
+             static_cast<unsigned long long>(now));
+        last_report = now;
+      }
+      // Even a dropped frame has no display reader of its source. The last
+      // successfully captured frame remains available when Android reconnects.
+      copied = true;
+    } else if (swap.surface) {
+      present(swap.id, swap.surface, true, &copied);
+    }
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
@@ -1069,7 +1121,7 @@ void* show_swaps(void*) {
       for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
       shown.clear();
     }
-    settle = true;
+    settle = !hostlink::g_copy_gpu_swaps;
   }
   return nullptr;
 }
@@ -1095,7 +1147,7 @@ void swap_end(Swap swap) {
   std::unique_lock<std::mutex> hold(g_swaps_lock);
   if (g_swaps_pid != getpid()) {
     // No thread of this process shows swaps (yet, or it was a fork's parent's).
-    if (swap.waits.empty() && swap.signals.empty()) {
+    if (!hostlink::g_copy_gpu_swaps && swap.waits.empty() && swap.signals.empty()) {
       hold.unlock();
       if (swap.surface) present(swap.id, swap.surface);
       return;
@@ -1105,12 +1157,18 @@ void swap_end(Swap swap) {
     if (create_host_thread(&thread, nullptr, show_swaps, nullptr) != 0) {
       logf("ikernel: no thread for the display's swaps (errno %d)", errno);
       hold.unlock();
-      if (swap.surface) present(swap.id, swap.surface);
+      if (hostlink::g_copy_gpu_swaps) {
+        for (const SwapEvent& e : swap.signals) gpu::event_signal(e.name, e.value);
+      } else if (swap.surface) {
+        present(swap.id, swap.surface);
+      }
       return;
     }
     pthread_detach(thread);
     g_swaps_pid = getpid();
   }
+  if (hostlink::g_copy_gpu_swaps && swap.surface)
+    iosurface::hold(swap.surface, &swap.source_layout, &swap.source_base);
   swap.queued_ms = frames_now_ms();
   g_swaps.push_back(std::move(swap));
   g_swaps_changed.notify_all();

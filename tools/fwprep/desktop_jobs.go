@@ -12,6 +12,13 @@ var desktopServices = map[string]bool{
 	"com.apple.dasd":        true,
 	"com.apple.chronod":     true,
 	"com.apple.PosterBoard": true,
+	// Widget extension processes ask these services on demand through launchd.
+	"com.apple.mobileassetd":       false,
+	"com.apple.healthd":            false,
+	"com.apple.fitcore":            false,
+	"com.apple.ScreenTimeAgent":    false,
+	"com.apple.UsageTrackingAgent": false,
+	"com.apple.passd":              false,
 }
 
 var desktopPosters = []string{
@@ -66,7 +73,7 @@ func restoreDesktopJobs(root string) error {
 	orig, _, err := desktopPlist(path + ".orig")
 	if os.IsNotExist(err) {
 		fmt.Println("desktop: firmware cache backup absent")
-		return nil
+		return restoreDesktopPosters(root)
 	}
 	if err != nil {
 		return err
@@ -88,12 +95,18 @@ func restoreDesktopJobs(root string) error {
 			continue
 		}
 		label, _ := source["Label"].(string)
-		if !desktopServices[label] {
+		eager, needed := desktopServices[label]
+		if !needed {
 			continue
 		}
 		available[label] = true
 		target, exists := jobs[key]
 		if !exists {
+			if !eager && source["MachServices"] != nil {
+				delete(source, "RunAtLoad")
+				delete(source, "KeepAlive")
+				delete(source, "LaunchEvents")
+			}
 			jobs[key] = source
 			changes++
 			continue
@@ -101,6 +114,9 @@ func restoreDesktopJobs(root string) error {
 		job, ok := target.(map[string]any)
 		if !ok || job["Label"] != label {
 			return fmt.Errorf("desktop: invalid job %s", key)
+		}
+		if !eager {
+			continue
 		}
 		for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
 			if _, exists := job[k]; !exists {
@@ -148,5 +164,32 @@ func restoreDesktopJobs(root string) error {
 		}
 	}
 	fmt.Printf("desktop: original jobs %v; restored %d cache entries or triggers, enabled %d services\n", available, changes, enabled)
+	return restoreDesktopPosters(root)
+}
+
+func restoreDesktopPosters(root string) error {
+	for _, app := range []string{"GradientPoster.app", "WeatherPosterApp.app"} {
+		hidden := filepath.Join(root, "private/var/staged_system_apps/.pruned", app)
+		dest := filepath.Join(root, "Applications", app)
+		if _, err := os.Lstat(dest); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if info, err := os.Lstat(hidden); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
+		} else if !info.IsDir() {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+			return err
+		}
+		if err := os.Rename(hidden, dest); err != nil {
+			return err
+		}
+		fmt.Printf("desktop: restored firmware poster %s\n", app)
+	}
 	return nil
 }

@@ -49,6 +49,7 @@ final class LogShare {
         File home = Kernel.home(c);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
+            text(out, "desktop-processes.txt", desktopProcesses());
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
@@ -81,7 +82,62 @@ final class LogShare {
         Arrays.sort(files);
         for (File f : files)
             s.append("  ").append(f.getName()).append(f.isDirectory() ? "/" : "  " + f.length() + " bytes").append('\n');
+        s.append("\nGuest wallpaper resources\n");
+        for (String path : new String[] {
+                "System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex/Info.plist",
+                "Applications/GradientPoster.app/Info.plist", "Applications/WeatherPosterApp.app/Info.plist",
+                "private/var/mobile/Library/PosterBoard",
+                "private/var/mobile/Library/SpringBoard/HomeBackground.cpbitmap",
+                "private/var/mobile/Library/SpringBoard/LockBackground.cpbitmap"}) {
+            File f = new File(new File(home, "root"), path);
+            String[] entries = f.isDirectory() ? f.list() : null;
+            s.append("  ").append(path).append("  ");
+            if (entries != null) s.append(entries.length).append(" entries");
+            else if (f.isFile()) s.append(f.length()).append(" bytes");
+            else s.append("absent or unreadable");
+            s.append('\n');
+        }
         return s.toString();
+    }
+
+    // Capture live guest waits before logcat and file collection. Read only this app's
+    // processes with desktop-related names, without signalling or stopping any thread.
+    private static String desktopProcesses() {
+        StringBuilder out = new StringBuilder();
+        String[] pids = new File("/proc").list();
+        if (pids == null) return "Process list unavailable\n";
+        for (String pid : pids) {
+            if (!pid.matches("[0-9]+")) continue;
+            File proc = new File("/proc", pid);
+            try {
+                if (android.system.Os.stat(proc.getPath()).st_uid != android.os.Process.myUid()) continue;
+            } catch (android.system.ErrnoException e) { continue; }
+            String name = procLine(new File(proc, "comm"));
+            if (!(name.equals("SpringBoard") || name.equals("backboardd") || name.equals("PosterBoard")
+                    || name.startsWith("WidgetRenderer") || name.equals("runningboardd")
+                    || name.equals("lsd") || name.equals("chronod") || name.contains("Widget"))) continue;
+            out.append(pid).append(' ').append(name).append('\n');
+            File task = new File(proc, "task");
+            String[] tids = task.list();
+            if (tids == null) continue;
+            for (String tid : tids) {
+                File thread = new File(task, tid);
+                String stat = procLine(new File(thread, "stat"));
+                int end = stat.lastIndexOf(')');
+                if (end < 0 || end + 2 >= stat.length()) continue;
+                out.append("  ").append(tid).append(' ').append(procLine(new File(thread, "comm")))
+                   .append(" state=").append(stat.charAt(end + 2)).append(" wait=")
+                   .append(procLine(new File(thread, "wchan"))).append('\n');
+            }
+        }
+        return out.length() == 0 ? "No visible desktop processes at collection time\n" : out.toString();
+    }
+
+    private static String procLine(File file) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file))) {
+            String line = r.readLine();
+            return line == null ? "" : line;
+        } catch (IOException | SecurityException e) { return ""; }
     }
 
     private static void text(ZipOutputStream out, String name, String text) throws IOException {

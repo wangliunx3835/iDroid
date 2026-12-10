@@ -508,7 +508,7 @@ class Host {
           pass_fd = ram_fd_;
           break;
         case gpulink::kSurfaceLock:
-          rp.result = surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0);
+          rp.result = surface_lock(fd, static_cast<uint32_t>(rq.in[0]), rq.in[1] != 0, rq.in[2] != 0);
           break;
         case gpulink::kSurfaceGone:
           rp.result = surface_gone(fd, static_cast<uint32_t>(rq.in[0]));
@@ -2287,7 +2287,12 @@ class Host {
   // of it): the command buffers that write the surface are waited for, the device's copy is
   // written to the pages where one of them wrote it since, and a lock to write moves the
   // surface's CPU generation, which has the device read the pages again at their next use.
-  int32_t surface_lock(int fd, uint32_t surface, bool read_only) {
+  int32_t surface_lock(int fd, uint32_t surface, bool read_only, bool display) {
+    // A compositor can queue the next write behind this swap's release. If that
+    // prevents a coherent readback, skip this frame and let the display release it.
+    const auto deadline = std::chrono::steady_clock::now() +
+        (display ? std::chrono::milliseconds(750) : std::chrono::milliseconds(5000));
+    const auto expired = [&] { return std::chrono::steady_clock::now() >= deadline; };
     std::unique_lock<std::mutex> hold(surface_lock_);
     for (;;) {
       auto it = surfaces_.find(surface);
@@ -2295,7 +2300,7 @@ class Host {
       SurfaceBlock& b = it->second;
       if (!b.making && !b.releasing && !b.syncing) break;  // (one lock at a time makes the pages current)
       surface_changed_.wait_for(hold, std::chrono::milliseconds(200));
-      if (peer_gone(fd)) return kIOReturnAborted;
+      if (peer_gone(fd) || (display && expired())) return kIOReturnAborted;
     }
     SurfaceBlock& b = surfaces_[surface];
     ++surface_locks_;
@@ -2308,11 +2313,11 @@ class Host {
     hold.unlock();
     int32_t result = kIOReturnSuccess;
     if (!writes.empty()) {
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
       std::unique_lock<std::mutex> queues(lock_);
       while (result == kIOReturnSuccess &&
              std::any_of(writes.begin(), writes.end(), [&](const auto& w) { return still_runs(w.first, w.second); })) {
-        if (std::chrono::steady_clock::now() >= deadline) {
+        if (expired()) {
+          if (display) { result = kIOReturnAborted; break; }
           if (++surface_waits_out_ <= 8)
             say("surface %u: a CPU lock goes on with a command buffer that writes it not complete after 5 s",
                 surface);
@@ -2327,7 +2332,7 @@ class Host {
       download.header.type = RGFX_CMD_SURFACE_DOWNLOAD;
       download.block_offset = offset;
       std::vector<uint8_t> reply;
-      result = post(bytes_of(download), RGFX_EVT_COMPLETE, &reply, nullptr, [&] { return peer_gone(fd); });
+      result = post(bytes_of(download), RGFX_EVT_COMPLETE, &reply, nullptr, [&] { return peer_gone(fd) || (display && expired()); });
       if (result == kIOReturnSuccess && status_of(reply) != RGFX_STATUS_OK) {
         result = kIOReturnInternalError;
         if (++surface_downloads_refused_ <= 8)

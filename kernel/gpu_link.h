@@ -74,7 +74,8 @@ enum Op : uint32_t {
   kSurfaceRam = 12,
   // A CPU's lock of the surface in[0] (an IOSurface's id), in[1] nonzero for one that only
   // reads: returns once the surface's pages hold what the GPU drew, and has the GPU read them
-  // again after a lock that writes. Of no client; at once for a surface with no block.
+  // again after a lock that writes. A display reader sets in[2] to request a bounded wait
+  // and can skip the frame when the readback is not ready. At once for a surface with no block.
   kSurfaceLock = 13,
   // The surface in[0] is gone from every process: returns once no block names its pages, so
   // they may be another surface's. kIOReturnTimeout where one still does. Of no client.

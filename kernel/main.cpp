@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--pid") && i + 1 < argc) first_pid = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--panel-copy-gpu-swaps")) hostlink::g_copy_gpu_swaps = true;
     else if (!strcmp(argv[i], "--compact-panel")) continue;  // accepted from old configs; use native pixels
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation

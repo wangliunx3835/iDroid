@@ -1186,7 +1186,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..7d3ac775a40f246259f35ded3ff79682f80609d6 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..aea2a313ff803c83ea43de1347f7299a88efe337 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -2570,7 +2570,10 @@ impl RenderCommandEncoder {
@@ -1201,6 +1201,22 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..7d3ac775a40f246259f35ded3ff79682
              let barrier = [vk::MemoryBarrier2::default()
                  .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                  .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+@@ -4617,7 +4620,14 @@ impl RenderCommandEncoder {
+             // format query made the plane so (`Plan::plane_loop`).
+             if draws.planes_fetched.binary_search(&color).is_ok() {
+                 let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
+-                let plane = (self.pass.planes.iter()).find(|p| p.texture.hazard_id() == hazard);
++                let surface_plane = TextureObject::object(texture).render_plane();
++                let plane = self.pass.planes.iter().find(|p| match surface_plane {
++                    Some(actual) => Arc::ptr_eq(
++                        TextureObject::object(&p.texture),
++                        TextureObject::object(actual),
++                    ),
++                    None => p.texture.hazard_id() == hazard,
++                });
+                 if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
+                     return fetched();
+                 }
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
 index 6613f2ea0c326f154f0f0bd81895e1574b968384..8f991b1ca3d0eaad5b5ac0d88454fc66f835d0ed 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
@@ -1549,10 +1565,39 @@ index ac68cedef78b5f742e736ac7cd9c45f142593259..77c5bfa888998f0639e25aeb1d776356
  fn second_planes_are_colours_past_metal_s() {
      let ([colors, _, depth_stencil], _) =
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..bca893c4d2e6348a383b71c0590095e0bc413f97 100644
+index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..6e9325be7cf289022a880621ba3eda680a3eabe6 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -5278,6 +5278,13 @@ impl TextureInner {
+@@ -2258,6 +2258,18 @@ impl Device {
+                 if let (Err(cause), Unplaced::Refuse) = (checked, unplaced) {
+                     return Err(Error::Refused(Refusal::TextureNotInPlace { cause }));
+                 }
++                let checked = if matches!(unplaced, Unplaced::FeedbackPlane)
++                    && plan
++                        .image_usage()
++                        .contains(vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT)
++                {
++                    // The set-2 descriptor also serves ordinary sampling. Keeping one
++                    // optimal image in this layout makes the descriptor valid in both uses.
++                    plan.home = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
++                    checked.and(Err(OverCause::LinearFeatures))
++                } else {
++                    checked
++                };
+                 laid = checked.ok();
+                 let named = Named {
+                     buffer: Arc::clone(buffer.object()),
+@@ -4683,6 +4695,9 @@ enum Unplaced {
+     /// It makes the counted copy, an image of its own ([`Form::Copied`]):
+     /// [`Buffer::new_texture`].
+     Copy,
++    /// Keep a renderable IOSurface companion's sampled descriptor in feedback layout.
++    /// Its optimal image is synchronized with the named bytes by the usual GPU copies.
++    FeedbackPlane,
+     /// It refuses ([`Refusal::TextureNotInPlace`]): [`Buffer::new_texture_in_place`].
+     Refuse,
+ }
+@@ -5278,6 +5293,13 @@ impl TextureInner {
              .map(|planes| &planes.plane)
      }
  
@@ -1566,7 +1611,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..bca893c4d2e6348a383b71c0590095e0
      /// Whether a copy of its bytes moves its own image alone: every texture's but a two-plane
      /// YCbCr texture's, whose texels its two planes hold. A texture of a format with a second
      /// plane of its own moves its colour words alone, as Metal's copies do, over a surface too.
-@@ -8366,7 +8373,7 @@ impl Buffer {
+@@ -8366,7 +8388,7 @@ impl Buffer {
          if !device.core().translator.profile().second_planes() {
              return planes_gap(YCbCrPlanesGap::SecondPlaneArray);
          }
@@ -1575,7 +1620,7 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..bca893c4d2e6348a383b71c0590095e0
              return planes_gap(YCbCrPlanesGap::RenderTarget);
          }
          if d.usage.contains(TextureUsage::SHADER_WRITE) {
-@@ -8385,7 +8392,7 @@ impl Buffer {
+@@ -8385,7 +8407,7 @@ impl Buffer {
              }));
          }
          let word = TextureWord::of_ycbcr(pf, d.swizzle, range, matrix).ok_or_else(gap)?;
@@ -1584,6 +1629,21 @@ index 535f1eed0ad0d026ef1a68341b5dcdcccb1d3fc4..bca893c4d2e6348a383b71c0590095e0
          let chroma = TextureDescriptor {
              pixel_format: chroma,
              width: d.width.div_ceil(1 + u32::from(halved[0])),
+@@ -8393,7 +8415,13 @@ impl Buffer {
+             usage: read,
+             ..d
+         };
+-        let chroma = self.texture_over(&chroma, Reach::Views, planes[1], Unplaced::Copy, None)?;
++        let placement = if formats::rgb444_surface(pf) && read.contains(TextureUsage::RENDER_TARGET)
++        {
++            Unplaced::FeedbackPlane
++        } else {
++            Unplaced::Copy
++        };
++        let chroma = self.texture_over(&chroma, Reach::Views, planes[1], placement, None)?;
+         let luma = TextureDescriptor {
+             pixel_format: luma,
+             usage: read,
 diff --git a/crates/metal2vulkan/Cargo.toml b/crates/metal2vulkan/Cargo.toml
 index c104b1d70ae0c31c3074f27c496fe822cd29e422..8a35851e65958f2dd6687c8ab91467e2ce888bb8 100644
 --- a/crates/metal2vulkan/Cargo.toml
@@ -1597,28 +1657,84 @@ index c104b1d70ae0c31c3074f27c496fe822cd29e422..8a35851e65958f2dd6687c8ab91467e2
  default = []
  # Serialize the new API's plain-data descriptors and pipeline facts.
  serde = ["dep:serde", "metal2vulkan-air/serde"]
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index d7e51033c8ddd41330ad71dea4641ce2750312bc..3b086660a25aea680e2eeea5f31206c9b3813c8d 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2423;
++pub const SEMANTICS_VERSION: u32 = 0x4b60_000a;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 624;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2595;
++pub const RUNTIME_VERSION: u32 = 0x4b60_000a;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
-index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..ceb46012e80e5f5fd2a78ea94342fb6643dbc838 100644
+index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..d63e4c1042b11a5c37767ee6d5f200dcbe05134f 100644
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
-@@ -271,6 +271,11 @@ fn extended_unorm_read(
+@@ -34,7 +34,7 @@
+ //! `RGB10A8_2P_XR10` attachment whose function may use its alpha lane ([`reads_alpha_lane`])
+ //! reads that lane from the attachment's alpha plane too: its set-2 element, which the consumer
+ //! pushes (`PushField::FetchedPlane`) and which holds the plane in the attachment feedback layout,
+-//! fetched at the same pixel, its byte's value rounded to `half` ([`plane_alpha`]); Metal's tile
++//! fetched at the same pixel, its byte's value rounded to `half` ([`plane_texel`]); Metal's tile
+ //! holds the `half` the draw wrote there too, so the read is within half a byte step of it, under
+ //! the same note. A device without the attachment feedback loop refuses it, as needing
+ //! `VkFeature::AttachmentFeedbackLoopLayout`, at the attachment; a read of such an attachment
+@@ -111,7 +111,7 @@ pub struct ColorInput {
+     /// decodes (`texture::extended_unorm::fetched`); `None` for one read as it is.
+     pub codes: Option<Fields>,
+     /// The read takes its alpha lane from the attachment's alpha plane (`RGB10A8_2P_XR10`,
+-    /// [`plane_alpha`]).
++    /// [`plane_texel`]).
+     pub plane: bool,
+ }
+ 
+@@ -159,10 +159,7 @@ pub(super) fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<Co
+         return Err(refused.at_attachment(Attachment::Color(color)).into());
+     }
+     let (codes, plane) = match cx.inputs.extended_unorm_colors.get(&color).copied() {
+-        Some(e) => {
+-            let (fields, plane) = extended_unorm_read(cx, b, (color, form), e)?;
+-            (Some(fields), plane)
+-        }
++        Some(e) => extended_unorm_read(cx, b, (color, form), e)?,
+         None => (None, false),
+     };
+     // A fetch of a bfloat attachment is unmeasured (its draws are built; what a fetch reads of the
+@@ -270,10 +267,12 @@ fn extended_unorm_read(
+     b: &ParamBinding,
      (color, form): (u32, Form),
      e: ExtendedUnormColor,
- ) -> Result<(Fields, bool), Error> {
-+    if crate::metal::format::rgb444_surface(e.pixel_format) {
-+        return Err(Unsupported::not_implemented(Feature::Format)
-+            .at_attachment(Attachment::Color(color))
-+            .into());
-+    }
-     let Some(fields) = Fields::of(e.pixel_format) else {
+-) -> Result<(Fields, bool), Error> {
+-    let Some(fields) = Fields::of(e.pixel_format) else {
++) -> Result<(Option<Fields>, bool), Error> {
++    let rgb444 = crate::metal::format::rgb444_surface(e.pixel_format);
++    let fields = Fields::of(e.pixel_format);
++    if fields.is_none() && !rgb444 {
          return Err(cx.invariant("an extended-range color whose fields are not known"));
-     };
-@@ -281,15 +286,25 @@ fn extended_unorm_read(
+-    };
++    }
+     if !form.is_float() {
+         return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
+             index: color,
+@@ -281,17 +280,30 @@ fn extended_unorm_read(
          }));
      }
      let planes = crate::metal::format::second_plane(e.pixel_format).is_some();
 -    let plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
-+    let mut plane = planes && form.lanes == 4 && reads_alpha_lane(cx, b.param);
++    let mut plane = rgb444 || (planes && form.lanes == 4 && reads_alpha_lane(cx, b.param));
      if plane && cx.inputs.arrayed_fetches.contains(&color) {
          let refused = Unsupported::format_use(FormatCause::TwoPlaneAlphaRead);
          return Err(refused.at_attachment(Attachment::Color(color)).into());
@@ -1629,7 +1745,8 @@ index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..ceb46012e80e5f5fd2a78ea94342fb66
 -        return Err(refused.at_attachment(Attachment::Color(color)).into());
 +        // The O1 display compositor cannot sample the second plane while drawing.
 +        // Approximate its destination as opaque (Fields::Ten), keeping the RGB fetch.
-+        if cfg!(target_os = "android")
++        if !rgb444
++            && cfg!(target_os = "android")
 +            && std::env::var("IDROID_MALI_PARTIAL").as_deref() == Ok("1")
 +            && cx.entry.ep.name.to_string().starts_with("fixed_frag_lph")
 +        {
@@ -1639,9 +1756,48 @@ index 5e8a7a5ad142192542c45982b8524ace3c4eb94f..ceb46012e80e5f5fd2a78ea94342fb66
 +                Unsupported::needs(Feature::FramebufferFetch, Capability::Feature(looped));
 +            return Err(refused.at_attachment(Attachment::Color(color)).into());
 +        }
++    }
++    if !rgb444 {
++        cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
      }
-     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
+-    cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
      let io = &mut cx.families.stage_io.interface;
+     io.extended_unorm_colors.insert(color, e);
+     Ok((fields, plane))
+@@ -440,7 +452,7 @@ pub(super) fn value(
+         None => texel,
+     };
+     let texel = match c.plane {
+-        true => plane_alpha(cx, fb, c.color, texel)?,
++        true => plane_texel(cx, fb, c.color, texel, c.codes.is_none())?,
+         false => texel,
+     };
+     let x = match c.form.lanes {
+@@ -461,11 +473,12 @@ pub(super) fn value(
+ /// level 0 of the calling fragment's own pixel, its byte's value rounded to `half` as the colour's
+ /// decode rounds (`narrow::round`). The element is uniform over the draw. A fetch, its lane's
+ /// narrowing (a conversion and its widening, where it is one) and a shuffle.
+-fn plane_alpha(
++fn plane_texel(
+     cx: &mut EmitCx<'_>,
+     fb: &mut FunctionBuilder<'_>,
+     color: u32,
+     texel: SValue,
++    rgb444: bool,
+ ) -> BResult<SValue> {
+     let Some(planes) = cx.decl.families.texture.planes else {
+         return Err(cx.fail(format!(
+@@ -487,6 +500,10 @@ fn plane_alpha(
+         ..ImageOperands::default()
+     };
+     let byte = fb.fetch(img, coord, &ops)?;
++    if rgb444 {
++        // Primary R8 supplies Y and 1; the RG8 plane supplies Cb and Cr.
++        return fb.vector_shuffle(texel, byte, &[5, 0, 4, 3]);
++    }
+     let half = Form {
+         held: Held::Float(FloatFmt::Half),
+         lanes: 4,
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
 index ae751938222b3613fa2fdb8d0d44e16030bbdc59..9cbf1c6bb0a9d8c8ad0df4556976cf94cb8633ef 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_color.rs
@@ -1693,6 +1849,73 @@ index 53a158722bc870a00f5f3822e748da7273d26cdf..4aef4b71d3697e58f90b415a3f88ab0b
      let v = super::extended_color::held(fb, CODES, f, x)?;
      let a = fb.vector_shuffle(v, v, &[3, 3, 3, 3])?;
      let zero = per_lane_f(fb, [0.0; 4])?;
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index 11cb8426c5ee68feea05690a7e3540f2ebf5fbd7..36f2ae32d7fc13b1e90b9dfd97118bafc81aecd3 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -1119,26 +1119,43 @@ fn zeroed_output(
+             .color_writes
+             .insert(color, rules);
+     }
+-    let key = VaryingKey::color(color, 0);
+-    let sp = &mut cx.families.stage_io;
+-    let object = user(sp, key.clone(), IoDir::Output, io, IoDecor::default())?;
+-    push_var(
+-        &mut sp.interface.outputs,
+-        IoVariable {
+-            key,
+-            role: IoRole::Color {
+-                attachment: color,
+-                index: 0,
++    // The companion of an unattached RGB444 target stores zero as well. Both
++    // locations belong to this logical color in the pipeline's lowering contract.
++    let split = cx
++        .inputs
++        .extended_unorm_colors
++        .get(&color)
++        .copied()
++        .filter(|e| crate::metal::format::rgb444_surface(e.pixel_format));
++    if let Some(e) = split {
++        cx.families
++            .stage_io
++            .interface
++            .extended_unorm_colors
++            .insert(color, e);
++    }
++    for location in std::iter::once(color).chain(split.and_then(|e| e.plane)) {
++        let key = VaryingKey::color(location, 0);
++        let sp = &mut cx.families.stage_io;
++        let object = user(sp, key.clone(), IoDir::Output, io, IoDecor::default())?;
++        push_var(
++            &mut sp.interface.outputs,
++            IoVariable {
++                key,
++                role: IoRole::Color {
++                    attachment: location,
++                    index: 0,
++                },
++                ty: io,
+             },
+-            ty: io,
+-        },
+-    );
+-    sp.zeroed.push(Link {
+-        object,
+-        place: Place::Whole,
+-        form,
+-    });
+-    cx.descriptors.color_attachments = cx.descriptors.color_attachments.saturating_add(1);
++        );
++        sp.zeroed.push(Link {
++            object,
++            place: Place::Whole,
++            form,
++        });
++        cx.descriptors.color_attachments = cx.descriptors.color_attachments.saturating_add(1);
++    }
+     Ok(())
+ }
+ 
 diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
 index e37456c7f49e0433ad46ecb2e226365716e09340..b2a7d101182923c3a8f87e9d51447c7ddf1a992e 100644
 --- a/crates/metal2vulkan/src/metal/format/mod.rs
@@ -1729,10 +1952,74 @@ index e37456c7f49e0433ad46ecb2e226365716e09340..b2a7d101182923c3a8f87e9d51447c7d
          .map(|(k, (index, _))| (index as u32, used + k as u32))
          .collect()
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
-index b0442871f8940bf56406a778f6d67c915886fa72..4bda0d55b0cb8fcc5512e1c6fd9bde38852da720 100644
+index b0442871f8940bf56406a778f6d67c915886fa72..933249b05848edffc039974c0c07037a83a46b14 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
 +++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
-@@ -353,7 +353,9 @@ pub(crate) fn extended_unorm_colors(
+@@ -304,6 +304,63 @@ pub(crate) fn check(
+     {
+         Ok(())
+     } else {
++        // The device report may contain no metallib. Identify the failing contract
++        // while its actual pipeline descriptor and the lowered interface are live.
++        static REPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++        if REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
++            let mismatches = [
++                (
++                    "writes",
++                    !writes_hold(fragment, colors, (alpha_to_coverage, rounding), p),
++                ),
++                (
++                    "extended_range",
++                    wanted_extended_range(fragment, colors, rounding) != io.extended_range_colors,
++                ),
++                (
++                    "extended_unorm",
++                    wanted_extended_unorm(fragment, colors) != io.extended_unorm_colors,
++                ),
++                (
++                    "word",
++                    wanted_word_colors(fragment, colors, alpha_to_coverage, p) != io.word_colors,
++                ),
++                (
++                    "rotation",
++                    wanted_rotated(fragment, colors, p) != io.rotated_colors,
++                ),
++                (
++                    "alpha_in_red",
++                    wanted_alpha_in_red(fragment, colors, p) != io.alpha_in_red_colors,
++                ),
++                (
++                    "factors",
++                    wanted_rotated_factors(fragment, colors, p) != io.rotated_factors,
++                ),
++                (
++                    "blends",
++                    wanted_rotated_blends(fragment, colors, p) != io.rotated_blends,
++                ),
++                (
++                    "rounding",
++                    io.texture_write_rounding.is_some_and(|m| m != rounding),
++                ),
++                ("unattached", !unattached),
++            ];
++            eprintln!(
++                "color-write contract: {:?}, formats {:?}, compiled extended unorm {:?}",
++                mismatches
++                    .iter()
++                    .filter(|(_, failed)| *failed)
++                    .map(|(name, _)| name)
++                    .collect::<Vec<_>>(),
++                colors
++                    .iter()
++                    .map(|c| c.map(|a| a.pixel_format))
++                    .collect::<Vec<_>>(),
++                io.extended_unorm_colors
++            );
++        }
+         Err(Error::NeedsInput(RuntimeInput::ColorWrites))
+     }
+ }
+@@ -353,7 +410,9 @@ pub(crate) fn extended_unorm_colors(
          .enumerate()
          .filter_map(|(i, c)| {
              let c = c.as_ref()?;
@@ -1744,9 +2031,18 @@ index b0442871f8940bf56406a778f6d67c915886fa72..4bda0d55b0cb8fcc5512e1c6fd9bde38
              }
              let write = ExtendedUnormColor::new(c.pixel_format);
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index ee6298998521e63469bd69ebe125d6f79957b6fc..c4b69843056522c9fc1157de07c71cad97930b96 100644
+index ee6298998521e63469bd69ebe125d6f79957b6fc..27f2d92778ce2de0c56d437f07edfe5f13522f3c 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -226,7 +226,7 @@ fn textured_fetches(r: &RenderLinkInputs, fs: Option<&StageInterface>) -> Result
+             return Err(refused.at_attachment(Attachment::Color(color)).into());
+         }
+         if metal::format::rotated_channels(pf)
+-            || metal::format::ycbcr_renders(pf)
++            || (metal::format::ycbcr_renders(pf) && !metal::format::rgb444_surface(pf))
+             || metal::format::ycbcr_pass_refused(pf)
+         {
+             let refused = Unsupported::not_implemented(Feature::Format);
 @@ -371,6 +371,9 @@ pub fn graphics_state(
              None => None,
              Some(a) => {

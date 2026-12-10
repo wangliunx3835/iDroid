@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
         message[28] == 0xe0024100u && !std::memcmp(message + 12, reference, sizeof reference),
         "IOKitLib notification layout and callback references");
   uint32_t refs = 0;
-  check(!ipc::port_get_refs(notifier, 0, &refs) && refs == 2, "notifier owned by client and message");
+  check(!ipc::port_get_refs(ipc::current_task(), notifier, 0, &refs) && refs == 2, "notifier owned by client and message");
   uint64_t reportedNode = 0;
   check(ipc::kobject_of(message[7], &reportedNode) == mig::Kobj::kIoObject && reportedNode == node &&
         has_number(properties(reportedNode), "CurrentCapacity", 80), "event provider reports updated level");

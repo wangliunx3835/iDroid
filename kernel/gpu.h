@@ -96,7 +96,7 @@ bool present_surface(uint32_t surface, bool* copied = nullptr);
 bool surface_ram(int* fd, uint64_t* size);
 // A CPU's lock of surface `id`, one a block in place was asked for: returns once its pages
 // hold what the GPU drew; a lock that writes has the GPU read them again.
-bool surface_lock(uint32_t id, bool read_only);
+bool surface_lock(uint32_t id, bool read_only, bool display = false);
 // Surface `id` is gone from every process. False where the host still uses its pages, which
 // then are no other surface's.
 bool surface_gone(uint32_t id);

@@ -835,6 +835,7 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   }
   if (::kill(hpid, sig) != 0) return trap::Sys::fail(d::err(errno));
   if (sig == SIGKILL) {
+    logf("guest kill: pid %d requested signal 9 for pid %d (host %d)", self().pid, gpid, hpid);
     // Its parent looks for dead children when the process events change: tell it once
     // the process is gone (a moment; not waited for longer).
     for (int i = 0; i < 50; ++i) {

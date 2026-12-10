@@ -73,8 +73,14 @@ func TestRestoreInstalledDesktop(t *testing.T) {
 		}
 	}
 	const ext = "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex"
+	staged := filepath.Join(root, "private/var/staged_system_apps/.pruned")
+	for _, dir := range []string{filepath.Join(staged, "GradientPoster.app"), filepath.Join(staged, "WeatherPosterApp.app"), filepath.Join(root, "Applications/WeatherPosterApp.app")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for p, d := range map[string]map[string]any{
-		cache + ".orig": {"LaunchDaemons": map[string]any{"D": map[string]any{"Label": "com.apple.dasd", "LaunchEvents": map[string]any{"ev": true}}, "C": map[string]any{"Label": "com.apple.chronod", "RunAtLoad": true}, "X": map[string]any{"Label": "disabled.other"}}, "AppExtensions": map[string]any{ext: "photo", "unrelated": "other"}},
+		cache + ".orig": {"LaunchDaemons": map[string]any{"D": map[string]any{"Label": "com.apple.dasd", "LaunchEvents": map[string]any{"ev": true}}, "C": map[string]any{"Label": "com.apple.chronod", "RunAtLoad": true}, "H": map[string]any{"Label": "com.apple.healthd", "MachServices": map[string]any{"test.healthd": true}, "RunAtLoad": true, "KeepAlive": true}, "X": map[string]any{"Label": "disabled.other"}}, "AppExtensions": map[string]any{ext: "photo", "unrelated": "other"}},
 		cache:           {"LaunchDaemons": map[string]any{"D": map[string]any{"Label": "com.apple.dasd", "Program": "custom"}, "customJob": "present"}, "AppExtensions": map[string]any{"custom": "other"}},
 		disabled:        {"com.apple.chronod": true, "com.apple.dasd": true, "other": true},
 	} {
@@ -90,8 +96,17 @@ func TestRestoreInstalledDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs := doc["LaunchDaemons"].(map[string]any)
-	if len(jobs) != 3 || jobs["customJob"] != "present" || jobs["C"].(map[string]any)["RunAtLoad"] != true {
+	if len(jobs) != 4 || jobs["customJob"] != "present" || jobs["C"].(map[string]any)["RunAtLoad"] != true {
 		t.Fatal(jobs)
+	}
+	provider := jobs["H"].(map[string]any)
+	if provider["MachServices"] == nil || provider["RunAtLoad"] != nil || provider["KeepAlive"] != nil {
+		t.Fatal(provider)
+	}
+	for _, dir := range []string{filepath.Join(root, "Applications/GradientPoster.app"), filepath.Join(staged, "WeatherPosterApp.app")} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	job := jobs["D"].(map[string]any)
 	if job["Program"] != "custom" || job["LaunchEvents"] == nil {

@@ -203,6 +203,7 @@ final class Gpu {
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
+        if (isK60Ultra()) o.add("--panel-copy-gpu-swaps");
         if (!renderBoxGpu) Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1");
         if (XIAOMI_O1 || isK60Ultra()) {
             // The display link presents a single-plane BGRA target.
