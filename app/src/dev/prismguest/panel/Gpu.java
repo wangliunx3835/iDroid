@@ -79,15 +79,16 @@ final class Gpu {
                 }
             }
             installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
-            // The frames go to this app's window through the relay the package carries for a
-            // host of another user (the development boot's): for this one it only connects.
+            // K60U reads the completed Metal framebuffer through the panel link. The Android
+            // window belongs to HWUI; the guest Vulkan queue never presents to a swapchain.
             // For debugging, a file gpu-host.args beside the root, one argument a line: the
             // host's options in place of -v (--trace: a line for each command buffer).
             List<String> cmd = new ArrayList<>();
             cmd.add(host.getPath());
             List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
             if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
-            Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
+            if (!isK60Ultra()) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
+            cmd.add(SOCKET);
             ProcessBuilder b = new ProcessBuilder(cmd)
                     .directory(dir)
                     .redirectErrorStream(true)
@@ -95,7 +96,7 @@ final class Gpu {
             configureHost(b, dir, c);
             if (isK60Ultra()) {
                 b.environment().put("PRISMGUEST_DEVICE_LOST_FILE", new File(home, DEVICE_LOST_FILE).getPath());
-                b.environment().put("PRISMGUEST_RETAIN_GPU_FRAME", "1");
+                b.environment().put("PRISMGUEST_SPLIT_MIXED_ENCODERS", "1");
             }
             Process p = b.start();
             // It listens once it has its device: a moment where there is one.

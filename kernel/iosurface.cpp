@@ -510,9 +510,10 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
   return true;
 }
 
-void cpu_reads(uint32_t id) {
+bool cpu_reads(uint32_t id) {
   Local l;
-  if (local(id, &l) && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
+  if (!local(id, &l)) return false;
+  return !word(l, kStOnGpu)->load(std::memory_order_relaxed) || gpu::surface_lock(id, true);
 }
 
 }  // namespace idroid::iosurface

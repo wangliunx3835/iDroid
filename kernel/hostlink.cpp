@@ -217,10 +217,12 @@ void* serve_client(void* arg) {
   uint64_t stats_start = now_ms(), stats_bytes = 0, stats_full = 0, stats_frames = 0;
   uint64_t sent_hash = 0, scanned_at = 0;
   int sent_power = -1;
+  bool retry_rows = false;
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && sent_power == g_power && format_seen == client.format_revision)
+    while (!client.gone && !retry_rows && g_changes == seen && sent_power == g_power &&
+           format_seen == client.format_revision)
       pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
@@ -246,7 +248,8 @@ void* serve_client(void* arg) {
     const bool lz4_rows = client.lz4_rows;
     bool new_format = format_seen != client.format_revision;
     format_seen = client.format_revision;
-    const bool skip = !new_format && !client.host_shown && g_changes - seen == g_host_changes - seen_host;
+    const bool skip = !new_format && !retry_rows && !client.host_shown && g_changes - seen == g_host_changes - seen_host;
+    retry_rows = false;
     seen = g_changes;  // changes from here on are another picture
     seen_host = g_host_changes;
     pthread_mutex_unlock(&g_lock);
@@ -261,12 +264,18 @@ void* serve_client(void* arg) {
       auto lock = g_scanout_lock.load();
       auto unlock = g_scanout_unlock.load();
       Picture picture;
-      if (!lock || !unlock || !lock(&picture)) continue;
+      if (!lock || !unlock) continue;
+      if (!lock(&picture)) {
+        // A static screen may never swap again after a transient GPU readback failure.
+        retry_rows = true;
+        usleep(100000);
+        continue;
+      }
       const bool size_changed = rows.width != picture.width || rows.height != picture.height;
       const bool changed = rows.update(picture.bgra, picture.width, picture.height, picture.bytes_per_row);
       unlock();
       if (!changed) continue;
-      if (size_changed) logf("panel: actual software surface %ux%u, BGRA row output", rows.width, rows.height);
+      if (size_changed) logf("panel: synchronized IOSurface %ux%u, BGRA row output", rows.width, rows.height);
       const size_t stride = size_t(rows.width) * 4;
       const size_t raw_bytes = (rows.end - rows.first) * stride;
       const uint8_t* raw = rows.pixels.data() + rows.first * stride;

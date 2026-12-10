@@ -25,7 +25,7 @@
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again. The following word may be 'PGBR'
-//     to request changed BGRA rows for software-rendered frames. The next word may be
+//     to request changed BGRA rows from the synchronized framebuffer. The next word may be
 //     'PGL4' to accept LZ4 blocks. A 'PGL4' frame uses the BGRA rows header followed
 //     by a u32 compressed length and that many bytes. Raw 'PGBR' frames remain valid.
 // All little-endian. The process whose framebuffer or digitizer client comes first

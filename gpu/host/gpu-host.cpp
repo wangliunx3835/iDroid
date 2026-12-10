@@ -320,6 +320,7 @@ class Host {
  public:
   bool start(DisplayOut* display, uint64_t surface_ram_bytes) {
     display_out_ = display;
+    if (!display) say("offscreen Vulkan: panel reads the guest framebuffer; no window swapchain");
     RvgMemoryRange ram_range = {};
     RvgMemoryMap ram_map = {&ram_range, 1};
     if (surface_ram_bytes) {
@@ -2327,8 +2328,11 @@ class Host {
       download.block_offset = offset;
       std::vector<uint8_t> reply;
       result = post(bytes_of(download), RGFX_EVT_COMPLETE, &reply, nullptr, [&] { return peer_gone(fd); });
-      if (result == kIOReturnSuccess && status_of(reply) != RGFX_STATUS_OK && ++surface_downloads_refused_ <= 8)
-        say("surface %u: the device's copy was not written to its pages (status %u)", surface, status_of(reply));
+      if (result == kIOReturnSuccess && status_of(reply) != RGFX_STATUS_OK) {
+        result = kIOReturnInternalError;
+        if (++surface_downloads_refused_ <= 8)
+          say("surface %u: GPU readback refused (status %u), keeping it dirty", surface, status_of(reply));
+      }
     }
     hold.lock();
     auto it = surfaces_.find(surface);
@@ -2336,7 +2340,8 @@ class Host {
       SurfaceBlock& now = it->second;
       now.syncing = false;
       if (result == kIOReturnSuccess) {
-        if (written) ++surface_downloads_;
+        if (written && ++surface_downloads_ == 1)
+          say("surface %u: first successful guest GPU readback to IOSurface pages", surface);
         // The writes waited for are done with.
         now.writes.erase(std::remove_if(now.writes.begin(), now.writes.end(),
                                         [&](const auto& w) {
@@ -2658,7 +2663,8 @@ class Host {
   std::map<uint32_t, SurfaceBlock> surfaces_;  // by IOSurfaceID
   uint64_t surface_serials_ = 0;
   uint64_t surface_locks_ = 0, surface_downloads_ = 0;
-  uint32_t surfaces_refused_ = 0, surface_downloads_refused_ = 0, surface_waits_out_ = 0;
+  uint32_t surfaces_refused_ = 0, surface_waits_out_ = 0;
+  std::atomic<uint32_t> surface_downloads_refused_{0};
 
   DisplayOut* display_out_ = nullptr;  // --display: where presented surfaces go
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture

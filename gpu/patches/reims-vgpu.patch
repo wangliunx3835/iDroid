@@ -2861,10 +2861,63 @@ index 460a0aca8ea4e63df687d256f2da91ae5a4093ab..ebd8d332931d4366ad3a124516f5d06d
          assert_eq!(declines("A", Some(ARM), &stream(8, 1, 1920, 1080)), None);
          assert_eq!(declines("A", Some(ARM), &stream(10, 1, 8192, 4352)), None);
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 7ea083f62e0a7d67cd9dd20f03836960b964f6e3..88ac7d9602b0ae84dfe446dc1ae630213a17fcfd 100644
+index 7ea083f62e0a7d67cd9dd20f03836960b964f6e3..df1ff74128a413dfdfba5c27de77fad5dddc0abd 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -2000,6 +2000,19 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -750,6 +750,8 @@ struct Splitting {
+     hold: Option<SplitHold>,
+     /// What its parts before the last found ([`Parts`]).
+     parts: Option<Arc<Parts>>,
++    /// The host requests a cut at eligible encoder boundaries in a mixed render/compute buffer.
++    isolate_encoders: bool,
+     /// The platform keeps it whole from now on.
+     whole: bool,
+     /// The part being walked into its current command buffer waits for or signals an event: at
+@@ -949,6 +951,8 @@ pub(crate) struct Begun<P: Platform> {
+     /// The blocks of its decode's output, where it is a decode alone that may post its completion
+     /// at its decode ([`ahead_at_decode`]).
+     ahead: Option<Vec<u64>>,
++    /// Split its encoders at safe boundaries on a host that requests it.
++    isolate_encoders: bool,
+     /// It holds a compute encoder ([`Take::computes`]).
+     computes: bool,
+     /// The names of its work, which the platform keeps for the line of a lost device that loses
+@@ -1279,6 +1283,8 @@ struct Take {
+     video: bool,
+     /// The stream holds a render, compute or blit encoder, or an op of one.
+     work: bool,
++    /// The stream contains a render encoder.
++    renders: bool,
+     /// The stream holds a compute encoder, whose dispatches its pre-pass reads
+     /// ([`super::prepass`]).
+     computes: bool,
+@@ -1298,6 +1304,12 @@ struct Take {
+     written: Vec<RgfxUploadWritten>,
+ }
+ 
++/// Enabled by the K60U host, which has lost the device with a mixed compositor buffer in flight.
++fn split_mixed_encoders() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| std::env::var("PRISMGUEST_SPLIT_MIXED_ENCODERS").as_deref() == Ok("1"))
++}
++
+ /// Whether the op stream `ops` ends in a `SUBMITTED`, where the bundle puts it: appended as the
+ /// buffer is committed, after every op it encodes (its `SURFACE_USE` and `SURFACE_ORDER` ops go
+ /// before its first). Only its last 8 bytes are read, so true also where another op's body ends
+@@ -1354,7 +1366,11 @@ fn take(mut ops: &[u8]) -> Take {
+                 out.work = true;
+                 out.computes = true;
+             }
+-            RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => out.work = true,
++            RGFX_OP_ENCODER_BEGIN_RENDER => {
++                out.work = true;
++                out.renders = true;
++            }
++            RGFX_OP_ENCODER_BEGIN_BLIT => out.work = true,
+             RGFX_OP_COMPUTE_ENCODE_START_IF
+             | RGFX_OP_COMPUTE_ENCODE_START_WHILE
+             | RGFX_OP_COMPUTE_ENCODE_START_ELSE
+@@ -2000,6 +2016,19 @@ impl<P: Platform> GraphicsDecoder<P> {
          }
      }
  
@@ -2884,7 +2937,7 @@ index 7ea083f62e0a7d67cd9dd20f03836960b964f6e3..88ac7d9602b0ae84dfe446dc1ae63021
      /// Holds the command buffer `m`, whose stream is `take`, at its begin until the decodes it
      /// comes after whose pictures land by the host's own work have their pictures' planes said
      /// written: the buffers of other queues its `SURFACE_ORDER` names, and the decodes completed
-@@ -2202,9 +2215,16 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2202,9 +2231,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                  .flatten();
              self.ranges.set(Some(asked));
          }
@@ -2902,7 +2955,7 @@ index 7ea083f62e0a7d67cd9dd20f03836960b964f6e3..88ac7d9602b0ae84dfe446dc1ae63021
          // The queue the buffer runs on; a missing or wrong-kind queue is a
          // message-level bad reference (the op stream has not started).
          let Some(ObjHandle::CommandQueue(queue)) = self.named(m.queue_obj_id) else {
-@@ -2274,7 +2294,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2274,7 +2310,7 @@ impl<P: Platform> GraphicsDecoder<P> {
          // buffer of another queue does not ([`Begun::submitted_at_take`]). Only a buffer that
          // follows a deferred copy of a cache waits for buffers begun before it, which may wait
          // for the guest; the caches answer no such buffer here.
@@ -2911,7 +2964,7 @@ index 7ea083f62e0a7d67cd9dd20f03836960b964f6e3..88ac7d9602b0ae84dfe446dc1ae63021
          let mut answer = || {
              self.issue_ticket();
              if let Some(submitted) = &submitted {
-@@ -2341,7 +2361,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2341,7 +2377,7 @@ impl<P: Platform> GraphicsDecoder<P> {
          *self.order_waits.borrow_mut() = order_waits;
          // Those GPU waits hold back none of its records, nor its queue ([`Line`]), and nor do the
          // fills of caches made at its begin: only an event's wait, or a deferred copy's, does.
@@ -2920,6 +2973,118 @@ index 7ea083f62e0a7d67cd9dd20f03836960b964f6e3..88ac7d9602b0ae84dfe446dc1ae63021
          // A decode alone over device caches may post its completion at its decode.
          let ahead = (ahead_at_decode(&take))
              .filter(|_| uses.is_some() && self.sinks.ahead.is_some())
+@@ -2373,6 +2409,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+             completions: Arc::clone(&counts.completions),
+             ahead,
+             computes: take.computes,
++            isolate_encoders: take.computes && take.renders && split_mixed_encoders(),
+             work_names,
+         };
+         // A thread of its process that waits for it to be scheduled may ask for its record from
+@@ -2428,6 +2465,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+             completions,
+             ahead,
+             work_names,
++            isolate_encoders,
+             ..
+         } = begun;
+         // Its walk notes the first pipeline states its encoders set in its names
+@@ -2477,6 +2515,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 hold: None,
+                 parts: None,
+                 whole: false,
++                isolate_encoders,
+                 events: waits_at_begin,
+                 rate: Arc::clone(&rate),
+                 marks: Arc::clone(&marks),
+@@ -3261,7 +3300,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+         } else {
+             walked >= self.split_after()
+         };
+-        if !cuts
++        if !(s.isolate_encoders || cuts)
+             || !encoder_follows(rest)
+             || s.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX
+             || !self.may_commit_now()
+@@ -3284,10 +3323,16 @@ impl<P: Platform> GraphicsDecoder<P> {
+         let place = InFlight::new(&s.in_flight, &s.out).commits();
+         let cut = (walked, clock.now_mono());
+         cb.add_completion_seen_handler(ON, parts.part_handler(place, Some(cut)))?;
+-        let joins = !behind && joins_next::<P>(cb, s);
++        let joins = !s.isolate_encoders && !behind && joins_next::<P>(cb, s);
+         self.name_firsts();
+         match cb.split(ON)? {
+             Some(next) => {
++                if s.isolate_encoders {
++                    static FIRST: std::sync::Once = std::sync::Once::new();
++                    FIRST.call_once(|| {
++                        eprintln!("PrismGuest: split mixed render/compute command buffer")
++                    });
++                }
+                 *cb = next;
+                 s.hold = Some(hold);
+                 s.events = false;
+@@ -13518,6 +13563,60 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn k60_mixed_encoders_split_short_walks_with_one_guest_completion() {
++        const CHILD: &str = "PRISMGUEST_SPLIT_TEST_CHILD";
++        if std::env::var_os(CHILD).is_none() {
++            for mode in ["0", "1"] {
++                let result = std::process::Command::new(std::env::current_exe().unwrap())
++                    .args(["--exact", "graphics::decode::cmdbuf::tests::k60_mixed_encoders_split_short_walks_with_one_guest_completion"])
++                    .env(CHILD, "1")
++                    .env("PRISMGUEST_SPLIT_MIXED_ENCODERS", mode)
++                    .output()
++                    .unwrap();
++                assert!(
++                    result.status.success(),
++                    "{}",
++                    String::from_utf8_lossy(&result.stdout)
++                );
++                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
++            }
++            return;
++        }
++        let compute = [
++            op(
++                RGFX_OP_ENCODER_BEGIN_COMPUTE,
++                RgfxComputePassDesc::default().as_bytes(),
++            ),
++            op(RGFX_OP_ENCODER_END, &[]),
++        ]
++        .concat();
++        let render = render_ops();
++        let mixed = [&render[..], &compute, &render].concat();
++        for (ops, mixed_buffer) in [(mixed, true), ([render.clone(), render].concat(), false)] {
++            let Split {
++                p, mut dec, posted, ..
++            } = splitting();
++            dec.set_walk_hook(None);
++            let message = command_buffer_message(300, 30, &ops);
++            assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
++            let expected = if mixed_buffer && split_mixed_encoders() {
++                3
++            } else {
++                1
++            };
++            assert_eq!(p.world().committed().len(), expected);
++            p.world().complete_all(CompleteOn::Caller);
++            assert_eq!(
++                *posted.lock(),
++                [
++                    (RGFX_EVT_CB_SCHEDULED, 300, RGFX_CB_OK),
++                    (RGFX_EVT_CB_COMPLETE, 300, RGFX_CB_OK),
++                ]
++            );
++        }
++    }
++
+     /// A command buffer of three render passes walked long is committed in three parts as it is
+     /// walked, and is one command buffer to the guest: one `CB_SCHEDULED` and one `CB_COMPLETE`,
+     /// after its last part's completion, with GPU times from its first part's start that span its
 diff --git a/crates/reims-vgpu/src/graphics/decode/draw_cost.rs b/crates/reims-vgpu/src/graphics/decode/draw_cost.rs
 index 9a668c16ba3d240809253ef82e3c8db107a5925d..22ff6f44edf179cda9c1533c6eb4b6fc566bb531 100644
 --- a/crates/reims-vgpu/src/graphics/decode/draw_cost.rs
