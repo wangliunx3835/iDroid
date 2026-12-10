@@ -38,6 +38,11 @@ final class Gpu {
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
     static final String[] PROGRAMS = {"libgpuhost.so", "libreims_vgpu_compile.so", "libidroidrelay.so"};
 
+    static boolean isK60Ultra() {
+        return "corot".equalsIgnoreCase(Build.DEVICE) &&
+                ("23078RKD5C".equalsIgnoreCase(Build.MODEL) || Build.MODEL.toUpperCase(java.util.Locale.ROOT).contains("K60"));
+    }
+
     private Gpu() { }
 
     /**

@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.SystemClock;
@@ -66,6 +67,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private long linkFrames;           // guarded by lock: the ones the link brought
     private final RectF screen = new RectF();
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    // Raw framebuffer bytes land unchanged. HWUI swaps red and blue while it scales the panel.
+    private final ColorMatrixColorFilter swapRB = new ColorMatrixColorFilter(new float[] {
+        0,0,1,0,0, 0,1,0,0,0, 1,0,0,0,0, 0,0,0,0,255
+    });
+    private boolean rawBgra;
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     private boolean waking;            // main thread: the touch under way is the side button
@@ -273,7 +279,29 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 resized = true;
             }
+            if (rawBgra) bitmapPaint.setColorFilter(null);
+            rawBgra = false;
             frame.copyPixelsFromBuffer(pixels);
+            ++linkFrames;
+        }
+        if (resized) layoutScreen(getWidth(), getHeight());
+        draw();
+    }
+
+    @Override
+    public void onBgraRows(int width, int height, int first, int rows, byte[] bytes) throws java.io.IOException {
+        boolean resized;
+        synchronized (lock) {
+            resized = !rawBgra || frame == null || frame.getWidth() != width || frame.getHeight() != height;
+            if (resized) {
+                if (first != 0 || rows != height) throw new java.io.IOException("missing initial scanout frame");
+                frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                frame.setHasAlpha(false);
+                bitmapPaint.setColorFilter(swapRB);
+                android.util.Log.i("PrismGuest", "K60U scanout: BGRA rows, GPU color conversion and scaling");
+                rawBgra = true;
+            }
+            if (!DisplayLink.copyBgraRows(frame, bytes, first, rows)) throw new java.io.IOException("scanout row copy failed");
             ++linkFrames;
         }
         if (resized) layoutScreen(getWidth(), getHeight());

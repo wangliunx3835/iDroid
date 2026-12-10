@@ -112,4 +112,5 @@
     <string name="ipa_no_ios">请先在 PrismGuest 中完成 iOS 的设置。</string>
     <string name="ipa_no_space">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
+    <string name="gpu_k60_scanout">K60 至尊版：iOS 通过 CPU 绘制，Android 使用 GPU 转换画面颜色并缩放显示。</string>
 </resources>

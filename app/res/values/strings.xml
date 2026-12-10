@@ -114,4 +114,5 @@
     <string name="ipa_no_ios">Set up iOS in PrismGuest first.</string>
     <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
     <string name="ipa_read_failed">Could not read %1$s.</string>
+    <string name="gpu_k60_scanout">K60 Ultra: iOS draws on the CPU. Android uses the GPU for panel color conversion and scaling.</string>
 </resources>

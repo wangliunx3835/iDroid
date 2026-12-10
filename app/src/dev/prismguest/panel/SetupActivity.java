@@ -235,6 +235,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         int what = gpu == Gpu.Probe.YES ? R.string.gpu_ok : gpu == Gpu.Probe.NO_HOST ? R.string.gpu_no_host : R.string.gpu_refused;
+        if (gpu == Gpu.Probe.REFUSED && Gpu.isK60Ultra() && DisplayLink.LOADED) what = R.string.gpu_k60_scanout;
         item(R.string.gpu_title, getString(what), gpu == Gpu.Probe.YES ? GREEN : AMBER);
     }
 

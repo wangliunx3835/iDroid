@@ -2,6 +2,7 @@
 
 #include "signals.h"
 #include "hostlink.h"
+#include "scanout_rows.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -29,6 +30,7 @@ int g_refresh_hz = 60;
 namespace {
 
 constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
+constexpr uint32_t kBgraRowsMagic = 0x52424750;  // 'PGBR'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
@@ -46,6 +48,8 @@ bool g_power = true;
 struct PanelClient {
   int fd;
   bool gone = false;  // its connection ended (under g_lock)
+  bool bgra_rows = false;  // negotiated in IDNP word 1
+  uint32_t format_revision = 0;
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
 };
 std::atomic<InputSink> g_sink{nullptr};
@@ -98,6 +102,12 @@ void* touch_main(void* arg) {
     } else if (magic == kNoPicturesMagic) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
+      bool request_rows = w[1] == kBgraRowsMagic;
+      if (client->bgra_rows != request_rows) {
+        client->bgra_rows = request_rows;
+        ++client->format_revision;
+        pthread_cond_broadcast(&g_cond);
+      }
       pthread_mutex_unlock(&g_lock);
       continue;
     } else {
@@ -185,14 +195,21 @@ void* serve_client(void* arg) {
   uint32_t seen_host = g_host_changes;
   pthread_mutex_unlock(&g_lock);
   pthread_t reader;
-  create_host_thread(&reader, nullptr, touch_main, &client);
+  if (create_host_thread(&reader, nullptr, touch_main, &client) != 0) {
+    close(fd);
+    return nullptr;
+  }
   std::vector<uint8_t> out;
+  ScanoutRows rows;
+  uint32_t format_seen = 0;
+  uint64_t stats_start = now_ms(), stats_bytes = 0, stats_full = 0, stats_frames = 0;
   uint64_t sent_hash = 0, scanned_at = 0;
   int sent_power = -1;
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && sent_power == g_power) pthread_cond_wait(&g_cond, &g_lock);
+    while (!client.gone && g_changes == seen && sent_power == g_power && format_seen == client.format_revision)
+      pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
     bool power_changed = !gone && sent_power != g_power;
     if (power_changed) {
@@ -213,12 +230,47 @@ void* serve_client(void* arg) {
     pthread_mutex_lock(&g_lock);
     // Nothing to read for a client that takes none of the host's pictures, where every change
     // since was one of those.
-    const bool skip = !client.host_shown && g_changes - seen == g_host_changes - seen_host;
+    const bool bgra_rows = client.bgra_rows;
+    bool new_format = format_seen != client.format_revision;
+    format_seen = client.format_revision;
+    const bool skip = !new_format && !client.host_shown && g_changes - seen == g_host_changes - seen_host;
     seen = g_changes;  // changes from here on are another picture
     seen_host = g_host_changes;
     pthread_mutex_unlock(&g_lock);
     if (skip) continue;
+    if (new_format) {
+      rows.width = 0;  // next update includes all rows, even for a stationary picture
+      sent_hash = 0;
+      if (bgra_rows) logf("ikernel: panel negotiated K60U BGRA row updates");
+    }
     scanned_at = now_ms();
+    if (bgra_rows) {
+      auto lock = g_scanout_lock.load();
+      auto unlock = g_scanout_unlock.load();
+      Picture picture;
+      if (!lock || !unlock || !lock(&picture)) continue;
+      const bool changed = rows.update(picture.bgra, picture.width, picture.height, picture.bytes_per_row);
+      unlock();
+      if (!changed) continue;
+      const uint32_t message[] = {kBgraRowsMagic, rows.width, rows.height, rows.first, rows.end - rows.first};
+      const size_t stride = size_t(rows.width) * 4;
+      const size_t bytes = (rows.end - rows.first) * stride;
+      if (!write_all(fd, message, sizeof message) ||
+          !write_all(fd, rows.pixels.data() + rows.first * stride, bytes)) break;
+      if (log_on(Log::kFrames)) {
+        stats_bytes += bytes;
+        stats_full += rows.height * stride;
+        ++stats_frames;
+        if (scanned_at - stats_start >= 5000) {
+          logf("panel BGRA: %llu frames, %llu of %llu full-frame bytes in %llu ms",
+               (unsigned long long)stats_frames, (unsigned long long)stats_bytes,
+               (unsigned long long)stats_full, (unsigned long long)(scanned_at - stats_start));
+          stats_start = scanned_at;
+          stats_bytes = stats_full = stats_frames = 0;
+        }
+      }
+      continue;
+    }
     uint32_t w = 0, h = 0;
     uint64_t hash = scan(&out, &w, &h);
     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again

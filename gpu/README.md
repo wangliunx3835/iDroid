@@ -98,7 +98,7 @@ scripts/build.sh                # ikernel
 scripts/build-apk.sh            # the app (its package carries the display's relay)
 
 export ANDROID_SERIAL=...       # the phone
-adb install -r build/apk/idroid.apk
+adb install -r build/apk/prismguest.apk
 scripts/boot-gpu.sh             # scripts/boot-gpu.sh stop
 adb shell am start -n dev.prismguest.panel/.MainActivity
 ```

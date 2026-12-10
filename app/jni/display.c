@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <jni.h>
+#include <android/bitmap.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -357,4 +358,27 @@ JNIEXPORT jlong JNICALL Java_dev_prismguest_panel_DisplayLink_frameCount(JNIEnv*
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_prismguest_panel_DisplayLink_copyBgraRows(
+    JNIEnv* env, jclass cls, jobject bitmap, jbyteArray data, jint first, jint rows) {
+  (void)cls;
+  AndroidBitmapInfo info;
+  if (!bitmap || !data || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+      info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || first < 0 || rows <= 0 ||
+      (uint64_t)(uint32_t)first + (uint32_t)rows > info.height) return JNI_FALSE;
+  const size_t row = (size_t)info.width * 4;
+  const size_t bytes = row * (uint32_t)rows;
+  if (row > info.stride || bytes > (size_t)(*env)->GetArrayLength(env, data)) return JNI_FALSE;
+  void* pixels = NULL;
+  if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
+  uint8_t* out = (uint8_t*)pixels + (size_t)first * info.stride;
+  if (info.stride == row) {
+    (*env)->GetByteArrayRegion(env, data, 0, (jsize)bytes, (jbyte*)out);
+  } else {
+    for (jint i = 0; i < rows && !(*env)->ExceptionCheck(env); ++i)
+      (*env)->GetByteArrayRegion(env, data, (jsize)(i * row), (jsize)row, (jbyte*)(out + i * info.stride));
+  }
+  return AndroidBitmap_unlockPixels(env, bitmap) == ANDROID_BITMAP_RESULT_SUCCESS &&
+         !(*env)->ExceptionCheck(env);
 }

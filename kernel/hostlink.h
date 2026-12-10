@@ -5,9 +5,11 @@
 // (the Android app showing the screen, a tool beside it) take the frames the framebuffer
 // presents and send the touches the digitizer reports.
 //
-// Server to client, 16-byte headers:
+// Server to client, 16-byte headers unless noted:
 //   a frame: u32 'IDFB', u32 width, u32 height, u32 sequence, then width * height * 4
 //     bytes of RGBA (sent when the picture is not the one sent last);
+//   negotiated PGBR: five u32s ('PGBR', width, height, first row, row count), then
+//     tightly packed BGRA rows. A new connection or size starts with a full frame.
 //   the panel's power: u32 'IDPW', u32 on, u32 refresh rate, u32 0 (off: the screen is dark
 //     whatever the last frame was; the rate, in Hz, is how often iOS draws at most, which
 //     is what the client's screen should refresh at: 0 from a server that does not say).
@@ -22,7 +24,8 @@
 //   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0;
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
-//     no use for. With u32 0, every picture again.
+//     no use for. With u32 0, every picture again. The following word may be 'PGBR'
+//     to request changed BGRA rows for software-rendered frames.
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //

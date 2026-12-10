@@ -48,6 +48,8 @@ final class DisplayLink {
         if (LOADED) setFrameRate(hz);
     }
 
+    static native boolean copyBgraRows(android.graphics.Bitmap target, byte[] source, int first, int rows);
+
     private static native void setSurface(Surface surface);
 
     private static native void setFrameRate(float hz);
