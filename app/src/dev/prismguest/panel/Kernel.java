@@ -53,6 +53,9 @@ final class Kernel {
         java.util.List<String> gpuArgs = Gpu.start(c, home);
         cmd.addAll(gpuArgs);
         if (gpuArgs.isEmpty() && Gpu.isK60Ultra()) {
+            if (!new File(home, "no-gpu").exists())
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                        android.widget.Toast.makeText(c, R.string.gpu_k60_refused, android.widget.Toast.LENGTH_LONG).show());
             cmd.add("--refresh");
             cmd.add("30");
         }

@@ -23,8 +23,8 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * The phone's front: the panel showing what iOS presents, as large as this screen takes it
- * (the whole screen where the two have the same shape). Touches go to the digitizer; one
+ * The phone's front: the panel showing what iOS presents. In full-screen portrait on the
+ * K60 Ultra it fills the window. Elsewhere it fits the guest aspect. Touches go to the digitizer; one
  * beside the panel, where the shapes differ, enters it at its edge, and a finger coming in
  * over the rim of this screen is at the panel's edge (how iOS tells edge swipes such as
  * the one that goes Home). If iOS turns the panel off, a touch is the side button.
@@ -131,6 +131,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         layoutScreen(width, height);
+        if (Gpu.isK60Ultra()) {
+            int[] origin = new int[2];
+            getLocationOnScreen(origin);
+            synchronized (lock) {
+                android.util.Log.i("PrismGuest", "panel layout: surface=" + width + "x" + height
+                        + " origin=" + origin[0] + "," + origin[1] + " destination=" + screen);
+            }
+        }
         draw();
     }
 
@@ -142,18 +150,25 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    /** The panel's rectangle: as large as fits, in the middle. */
+    /** The same rectangle drives the native GPU layer, the Canvas and the digitizer. */
     private void layoutScreen(int width, int height) {
-        float aspect = DEFAULT_ASPECT;
+        if (width <= 0 || height <= 0) return;
+        boolean fill = Gpu.isK60Ultra() && width <= height && !((Activity) getContext()).isInMultiWindowMode();
         synchronized (lock) {
-            if (frame != null) aspect = (float) frame.getWidth() / frame.getHeight();
+            float aspect = frame == null ? DEFAULT_ASPECT : (float) frame.getWidth() / frame.getHeight();
+            setPanelBounds(screen, width, height, aspect, fill);
+        }
+        placeLayer();
+    }
+
+    static void setPanelBounds(RectF bounds, int width, int height, float aspect, boolean fill) {
+        if (fill) {
+            bounds.set(0, 0, width, height);
+            return;
         }
         float w = Math.min(width, height * aspect), h = w / aspect;
         float left = (width - w) / 2, top = (height - h) / 2;
-        synchronized (lock) {
-            screen.set(left, top, left + w, top + h);
-        }
-        placeLayer();
+        bounds.set(left, top, left + w, top + h);
     }
 
     /** Where the GPU's own pictures go, when the host sends those (DisplayLink), and how much they show. */

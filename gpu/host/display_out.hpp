@@ -159,6 +159,12 @@ class DisplayOut {
       return;
     }
     held_[seq] = image;
+    if (!delivered_first_) {
+      AHardwareBuffer_Desc desc = {};
+      AHardwareBuffer_describe(buffer, &desc);
+      say_("the display: first GPU output buffer delivered to the app: %ux%u", desc.width, desc.height);
+      delivered_first_ = true;
+    }
     ++frames_;
     const double t = now();
     if (!since_) since_ = t;
@@ -253,6 +259,7 @@ class DisplayOut {
 
   std::mutex lock_;  // all below
   std::condition_variable drawn_changed_;
+  bool delivered_first_ = false;
   uint64_t drawn_ = 0;  // images the library queued
   int link_ = -1;
   bool showing_ = false;

@@ -57,8 +57,20 @@ final class Gpu {
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
-            installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
             log.delete();
+            if (isK60Ultra()) {
+                try {
+                    rasterCheck(c, dir, new File(home, "gpu-raster.log"));
+                } catch (IOException e) {
+                    Log.w(TAG, "Cannot run the independent raster check", e);
+                }
+                try {
+                    configureFramebuffer(c, home);
+                } catch (IOException e) {
+                    Log.w(TAG, "Cannot set the guest framebuffer format", e);
+                }
+            }
+            installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
             // The frames go to this app's window through the relay the package carries for a
             // host of another user (the development boot's): for this one it only connects.
             // For debugging, a file gpu-host.args beside the root, one argument a line: the
@@ -72,17 +84,17 @@ final class Gpu {
                     .directory(dir)
                     .redirectErrorStream(true)
                     .redirectOutput(log);
-            configureHost(b, dir);
+            configureHost(b, dir, c);
             Process p = b.start();
             // It listens once it has its device: a moment where there is one.
-            for (int i = 0; i < 150 && p.isAlive(); i++) {
+            for (int i = 0; i < (isK60Ultra() ? 450 : 150) && p.isAlive(); i++) {
                 if (says(log, "listening on")) {
                     Log.i(TAG, "the GPU's host is up");
-                    return options(c);
+                    return options(c, isK60Ultra() && says(log, "RenderBox framebuffer feedback=true"));
                 }
                 Thread.sleep(100);
             }
-            p.destroy();
+            p.destroyForcibly();
             Log.w(TAG, "the GPU's host did not start (files/gpu-host.log): drawing on the CPU");
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "no GPU's host: drawing on the CPU", e);
@@ -109,9 +121,9 @@ final class Gpu {
                     .directory(dir)
                     .redirectErrorStream(true)
                     .redirectOutput(log);
-            configureHost(b, dir);
+            configureHost(b, dir, c);
             p = b.start();
-            for (int i = 0; i < 150 && p.isAlive(); i++) {
+            for (int i = 0; i < (isK60Ultra() ? 450 : 150) && p.isAlive(); i++) {
                 if (says(log, "listening on")) return Probe.YES;
                 Thread.sleep(100);
             }
@@ -121,26 +133,63 @@ final class Gpu {
             Log.w(TAG, "the GPU's host did not start", e);
             return Probe.REFUSED;
         } finally {
-            if (p != null) p.destroy();
+            if (p != null) p.destroyForcibly();
         }
     }
 
-    private static void configureHost(ProcessBuilder b, File dir) {
+    private static void configureHost(ProcessBuilder b, File dir, Context c) {
+        if (isK60Ultra()) {
+            File icd = new File(c.getApplicationInfo().nativeLibraryDir, "libvulkan_panfrost.so");
+            b.environment().put("PRISMGUEST_PANVK_ICD", icd.getAbsolutePath());
+        }
         b.environment().put("HOME", dir.getPath());
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         if (XIAOMI_O1) b.environment().put("IDROID_MALI_PARTIAL", "1");
     }
 
+    // A separate process exercises the packaged ICD. Its result diagnoses rasterization
+    // independently of Metal device creation and of frames actually presented by the guest.
+    private static void rasterCheck(Context c, File dir, File log) throws IOException, InterruptedException {
+        String libs = c.getApplicationInfo().nativeLibraryDir;
+        ProcessBuilder b = new ProcessBuilder(libs + "/libprismraster.so", libs + "/libvulkan_panfrost.so")
+                .directory(dir).redirectErrorStream(true).redirectOutput(log);
+        configureHost(b, dir, c);
+        Process p = b.start();
+        try {
+            if (!p.waitFor(12, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                p.waitFor();
+                try (FileOutputStream out = new FileOutputStream(log, true)) {
+                    out.write("RASTER_TIMEOUT\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                }
+            }
+        } finally {
+            if (p.isAlive()) p.destroyForcibly();
+        }
+    }
+
+    private static void configureFramebuffer(Context c, File home) throws IOException, InterruptedException {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        Process p = new ProcessBuilder(fwprep.getPath(), "gpu-display", new File(home, "root").getPath())
+                .redirectErrorStream(true).redirectOutput(new File(home, "gpu-display.log")).start();
+        try {
+            if (!p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) || p.exitValue() != 0)
+                Log.w(TAG, "Could not set the Core Animation framebuffer format (gpu-display.log)");
+        } finally {
+            if (p.isAlive()) p.destroyForcibly();
+        }
+    }
+
     /** What scripts/boot-gpu.sh gives ikernel, and why, is said there. */
-    private static List<String> options(Context c) {
+    private static List<String> options(Context c, boolean renderBoxGpu) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET, "--gpu-not", "cameracaptured",
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1");
-        if (XIAOMI_O1) {
-            // Mali lacks feedback and storage access for Core Animation's two-plane XR target.
+        if (!renderBoxGpu) Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1");
+        if (XIAOMI_O1 || isK60Ultra()) {
+            // The display link presents a single-plane BGRA target.
             Collections.addAll(o, "--guest-env", "CA_DISABLE_LUMA_BOOST=1",
                     "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
             return o;
@@ -192,6 +241,10 @@ final class Gpu {
     private static boolean says(File log, String what) {
         try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
             byte[] b = new byte[(int) Math.min(r.length(), 65536)];
+            r.readFully(b);
+            if (new String(b, java.nio.charset.StandardCharsets.ISO_8859_1).contains(what)) return true;
+            if (r.length() <= b.length) return false;
+            r.seek(r.length() - b.length);
             r.readFully(b);
             return new String(b, java.nio.charset.StandardCharsets.ISO_8859_1).contains(what);
         } catch (IOException e) {

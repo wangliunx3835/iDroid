@@ -310,3 +310,50 @@ func dataCmd(args []string) error {
 	}
 	return prepareData(*root, *ikernel, *lockscreen)
 }
+
+// gpuDisplay selects the single-plane BGRA framebuffer used by the Android display link.
+// Merge the managed global preferences of an existing installation before every GPU boot.
+func gpuDisplay(root string) error {
+	path := filepath.Join(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist")
+	prefs := map[string]any{}
+	format := plist.BinaryFormat
+	data, err := os.ReadFile(path)
+	if err == nil {
+		format, err = plist.Unmarshal(data, &prefs)
+		if err != nil {
+			return fmt.Errorf("read managed display preferences: %w", err)
+		}
+		if prefs == nil {
+			return fmt.Errorf("managed display preferences contain no dictionary")
+		}
+		if deep, ok := prefs["CAEnableDeepFramebuffer"].(bool); ok && !deep {
+			return nil
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	prefs["CAEnableDeepFramebuffer"] = false
+	encoded, err := plist.Marshal(prefs, format)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".gpu-display-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(encoded); err == nil {
+		err = tmp.Chmod(0644)
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
+}

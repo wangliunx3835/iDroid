@@ -38,9 +38,16 @@ if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bu
   "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu.so" build/gpu/host/lib/libreims_vgpu.so
   "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu_compile.so" build/gpu/host/bin/reims-vgpu-compile
   mkdir -p "$O/assets/gpu"
+  python3 scripts/prepare-panvk.py "$O/lib/arm64-v8a"
+  cp -R gpu/panvk/licenses "$O/assets/gpu/panvk-licenses"
+  SHADERS="$NDK/shader-tools/$(ls "$NDK/shader-tools" | head -1)"
+  for stage in vert frag; do
+    "$SHADERS/glslc" -mfmt=c "gpu/panvk/probe/tri.$stage" -o "$O/tri.$stage.inc"
+  done
+  "$CC" -std=c11 -O2 -Wall -Wextra -Werror -I "$O" gpu/panvk/probe/triangle.c -ldl -o "$O/lib/arm64-v8a/libprismraster.so"
   cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
   (cd "$O" && zip -q -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
-    lib/arm64-v8a/libreims_vgpu_compile.so assets/gpu)
+    lib/arm64-v8a/libreims_vgpu_compile.so lib/arm64-v8a/libvulkan_panfrost.so lib/arm64-v8a/libprismraster.so assets/gpu)
 else
   echo "build-apk.sh: no build/gpu: the app will draw on the CPU"
 fi

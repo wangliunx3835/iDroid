@@ -1,3 +1,17 @@
+diff --git a/crates/metal2vulkan-runtime/Cargo.toml b/crates/metal2vulkan-runtime/Cargo.toml
+index bfe1f61dbc274bca8d68d966d679a90e6dfdcd06..91ed05d85c240e44a7a49d945835d0d3fe52dff7 100644
+--- a/crates/metal2vulkan-runtime/Cargo.toml
++++ b/crates/metal2vulkan-runtime/Cargo.toml
+@@ -34,6 +34,9 @@ libc.workspace = true
+ [target.'cfg(windows)'.dependencies]
+ windows-sys = { workspace = true, features = ["Win32_System_Performance", "Win32_System_Threading"] }
+ 
++[target.'cfg(target_os = "android")'.dependencies]
++libloading = "0.8"
++
+ [dev-dependencies]
+ # The tests' fixture assembler and fixture directories. Path-only, so publishing drops it.
+ metal2vulkan-devtools = { path = "../metal2vulkan-devtools" }
 diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
 index b23a0e640c875ff7914dfe6d0874d691b7986fc5..8c888d9ad206ed0378e0cf2eed7abdd821c65862 100644
 --- a/crates/metal2vulkan-runtime/src/arrays.rs
@@ -610,6 +624,78 @@ index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..48f0289bbc5ce090e621342fe4dcd00c
              .chain(
                  OPTIONAL_EXTENSIONS
                      .iter()
+diff --git a/crates/metal2vulkan-runtime/src/instance.rs b/crates/metal2vulkan-runtime/src/instance.rs
+index 86ea85bb8750c9a618a04786fb2d3a8a9c3821bf..3b43f15fb8123d0a3b06ddef1cc6908b920c14f8 100644
+--- a/crates/metal2vulkan-runtime/src/instance.rs
++++ b/crates/metal2vulkan-runtime/src/instance.rs
+@@ -28,6 +28,9 @@ pub struct Instance {
+ 
+ pub(crate) struct Shared {
+     entry: ash::Entry,
++    // The ICD owns every function pointer, including the window and shader helper dispatch.
++    #[cfg(target_os = "android")]
++    _android_icd: Option<libloading::Library>,
+     instance: ash::Instance,
+     extensions: Vec<CString>,
+     /// Its devices not yet torn down, which each device's core counts itself among.
+@@ -86,6 +89,16 @@ impl Instance {
+         drivers: &[vk::PFN_vkGetInstanceProcAddr],
+     ) -> Result<Instance, Error> {
+         // SAFETY: the loader at the caller's path is one, by the caller.
++        #[cfg(target_os = "android")]
++        let (entry, android_icd) = match (loader, drivers, std::env::var_os("PRISMGUEST_PANVK_ICD")) {
++            (None, [], Some(path)) => {
++                // The host supplies the exact file in the installed APK's native library directory.
++                let (entry, library) = unsafe { android_icd(Path::new(&path)) }?;
++                (entry, Some(library))
++            }
++            _ => (unsafe { load(loader) }.map_err(Error::Loader)?, None),
++        };
++        #[cfg(not(target_os = "android"))]
+         let entry = unsafe { load(loader) }.map_err(Error::Loader)?;
+         // SAFETY: the loader is loaded.
+         let loader = names(unsafe { entry.enumerate_instance_extension_properties(None) })?;
+@@ -135,6 +148,8 @@ impl Instance {
+         Ok(Instance {
+             shared: Arc::new(Shared {
+                 entry,
++                #[cfg(target_os = "android")]
++                _android_icd: android_icd,
+                 instance,
+                 extensions: names,
+                 teardowns: Arc::default(),
+@@ -198,6 +213,31 @@ impl Instance {
+     }
+ }
+ 
++/// Open the bundled Mesa ICD itself. Android's system loader chooses the vendor HAL
++/// independently of VK_ICD_FILENAMES. Keep this dispatch for every object of the instance.
++#[cfg(target_os = "android")]
++unsafe fn android_icd(path: &Path) -> Result<(ash::Entry, libloading::Library), Error> {
++    type Negotiate = unsafe extern "system" fn(*mut u32) -> vk::Result;
++    let failure = |e| Error::Loader(ash::LoadingError::LibraryLoadFailure(e));
++    let library = unsafe { libloading::Library::new(path) }.map_err(failure)?;
++    let negotiate = unsafe { library.get::<Negotiate>(b"vk_icdNegotiateLoaderICDInterfaceVersion\0") }
++        .map_err(failure)?;
++    let mut version = 7;
++    let result = unsafe { negotiate(&mut version) };
++    if result != vk::Result::SUCCESS || !(5..=7).contains(&version) {
++        return Err(Error::Vulkan {
++            call: "vk_icdNegotiateLoaderICDInterfaceVersion",
++            result: if result == vk::Result::SUCCESS { vk::Result::ERROR_INCOMPATIBLE_DRIVER } else { result },
++        });
++    }
++    let get_instance_proc_addr = *unsafe {
++        library.get::<vk::PFN_vkGetInstanceProcAddr>(b"vk_icdGetInstanceProcAddr\0")
++    }.map_err(failure)?;
++    let entry = unsafe { ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr }) };
++    eprintln!("PrismGuest: opened bundled PanVK ICD (interface {version})");
++    Ok((entry, library))
++}
++
+ /// The Vulkan loader's standard names on this platform, in the order [`load`] tries them through
+ /// the system's library search.
+ const LOADER_NAMES: &[&str] = if cfg!(windows) {
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
 index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326f228bd33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs

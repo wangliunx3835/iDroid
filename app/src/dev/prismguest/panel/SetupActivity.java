@@ -66,6 +66,19 @@ public final class SetupActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         int pad = dp(24);
         root.setPadding(pad, dp(32), pad, dp(16));
+        if (Gpu.isK60Ultra()) {
+            ImmersiveWindow.configure(getWindow());
+            if (Build.VERSION.SDK_INT >= 28) root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.view.DisplayCutout cutout = insets.getDisplayCutout();
+                int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
+                int top = cutout == null ? 0 : cutout.getSafeInsetTop();
+                int right = cutout == null ? 0 : cutout.getSafeInsetRight();
+                int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
+                v.setPadding(Math.max(pad, left), Math.max(dp(32), top),
+                        Math.max(pad, right), Math.max(dp(16), bottom));
+                return insets;
+            });
+        }
 
         stepLabel = text(root, "", 13, GREY);
         title = text(root, "", 28, WHITE);
@@ -96,6 +109,12 @@ public final class SetupActivity extends Activity {
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
         else if (DownloadService.running()) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && Gpu.isK60Ultra()) ImmersiveWindow.hideBars(getWindow());
     }
 
     @Override
@@ -235,7 +254,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         int what = gpu == Gpu.Probe.YES ? R.string.gpu_ok : gpu == Gpu.Probe.NO_HOST ? R.string.gpu_no_host : R.string.gpu_refused;
-        if (gpu == Gpu.Probe.REFUSED && Gpu.isK60Ultra() && DisplayLink.LOADED) what = R.string.gpu_k60_scanout;
+        if (gpu == Gpu.Probe.REFUSED && Gpu.isK60Ultra()) what = R.string.gpu_k60_refused;
         item(R.string.gpu_title, getString(what), gpu == Gpu.Probe.YES ? GREEN : AMBER);
     }
 

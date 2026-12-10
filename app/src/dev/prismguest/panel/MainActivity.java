@@ -5,8 +5,6 @@ package dev.prismguest.panel;
 import android.app.Activity;
 import android.os.Bundle;
 import android.view.KeyEvent;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
@@ -32,12 +30,7 @@ public final class MainActivity extends Activity {
             return;
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        // The whole screen, under the system bars (hidden, onWindowFocusChanged) and around
-        // a camera cutout, as the phone's own panel goes around its.
-        WindowManager.LayoutParams attrs = getWindow().getAttributes();
-        attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        getWindow().setAttributes(attrs);
-        if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        ImmersiveWindow.configure(getWindow());
 
         panel = new PanelView(this);
         link = new PanelLink(panel);
@@ -129,12 +122,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus) return;
-        WindowInsetsController c = getWindow().getInsetsController();
-        if (c != null) {
-            c.hide(WindowInsets.Type.systemBars());
-            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        }
+        if (hasFocus && panel != null) ImmersiveWindow.hideBars(getWindow());
     }
 
     @Override

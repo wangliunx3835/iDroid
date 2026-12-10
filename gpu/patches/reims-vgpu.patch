@@ -1,3 +1,15 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index bbbf065bed535e7bc6971d11cebe91bab5074f6e..ab8b317193bb67102b5f8382214f3c581454977e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -233,6 +233,7 @@ version = "0.2.0"
+ dependencies = [
+  "ash",
+  "libc",
++ "libloading",
+  "metal2vulkan",
+  "sha2 0.11.1",
+  "windows-sys",
 diff --git a/Cargo.toml b/Cargo.toml
 index ba1d4bc6a4839a3c98bc788716b66bc841b96f60..7d4ee046c92798f98fb918a66342a42333901bec 100644
 --- a/Cargo.toml
@@ -1831,11 +1843,20 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      fn imports_whose_dma_buf_and_pointer_rt_refuses_count_so_on_vulkan() {
          use crate::core::num::ToUsize as _;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 07e0599adbf9df4691d9915e3c820556a5904f78..43791541588e4808cc7fb0942771ca7ff4fde4e6 100644
+index 07e0599adbf9df4691d9915e3c820556a5904f78..6ae21d9078026f8d48917e79c7dd88a6ca4191a9 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1591,7 +1591,7 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+@@ -1589,9 +1589,16 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+     options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
+     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
      let device = rt::Device::new(physical, options)?;
++    #[cfg(target_os = "android")]
++    if std::env::var_os("PRISMGUEST_PANVK_ICD").is_some() {
++        // SwiftUI RenderBox shaders fetch the framebuffer. Tell the launcher when
++        // the selected Metal device really enabled that Vulkan path.
++        eprintln!("PrismGuest: RenderBox framebuffer feedback={}", floor.feedback_loop);
++    }
++
      // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
      // from its files from the first (`buffer`'s docs, "Pages no pin takes").
 -    #[cfg(target_os = "linux")]
@@ -1883,7 +1904,7 @@ index c6f580b38d4c59dc0276d7805a0e8ccd854a147f..50ee1e64a812894fdd8c619f484e8c77
          return Err(format!("{} is not there", program.display()));
      }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
-index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e4c6893bd 100644
+index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..7c383f745b802030376a67eb4d3389aba35b0c4b 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/swapchain.rs
 @@ -6,9 +6,12 @@
@@ -1934,7 +1955,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
      // SAFETY: the caller's.
      let presents = unsafe { api.get_physical_device_surface_support(physical, family, surface) }
          .map_err(|e| refused("vkGetPhysicalDeviceSurfaceSupportKHR", e))?;
-@@ -165,15 +169,12 @@ unsafe fn presents(
+@@ -165,15 +169,20 @@ unsafe fn presents(
      // SAFETY: as above.
      let formats = unsafe { api.get_physical_device_surface_formats(physical, surface) }
          .map_err(|e| refused("vkGetPhysicalDeviceSurfaceFormatsKHR", e))?;
@@ -1945,18 +1966,25 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
 -        return Err(Refused(
 -            "the window's surface offers no B8G8R8A8_UNORM in SRGB_NONLINEAR".to_owned(),
 -        ));
--    }
--    Ok(())
-+    surface_format(&formats).ok_or_else(|| {
-+        Refused(
++    let panvk_window = cfg!(target_os = "android")
++        && std::env::var_os("PRISMGUEST_PANVK_ICD").is_some();
++    let format = surface_format(&formats, panvk_window).ok_or_else(|| {
++        let reason = if panvk_window {
++            "PanVK window needs R8G8B8A8_UNORM in SRGB_NONLINEAR"
++        } else {
 +            "the window's surface offers no B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR"
-+                .to_owned(),
-+        )
-+    })
++        };
++        Refused(reason.to_owned())
++    })?;
++    if panvk_window {
++        eprintln!("PrismGuest: PanVK window format R8G8B8A8_UNORM (RGBA_8888)");
+     }
+-    Ok(())
++    Ok(format)
  }
  
  /// [`RtSwapchain::presents_to`]'s question, on the instance whose commands `entry` and `instance`
-@@ -218,7 +219,7 @@ unsafe fn presents_to_window(
+@@ -218,7 +227,7 @@ unsafe fn presents_to_window(
      let answer = unsafe { presents(&api, physical, family, surface) };
      // SAFETY: the surface is this call's, and nothing was made of it.
      unsafe { api.destroy_surface(surface, None) };
@@ -1965,7 +1993,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
  }
  
  /// One image of the swapchain.
-@@ -271,6 +272,9 @@ pub struct RtSwapchain {
+@@ -271,6 +280,9 @@ pub struct RtSwapchain {
      swapchain_api: khr::swapchain::Device,
      /// The surface, owned.
      surface: vk::SurfaceKHR,
@@ -1975,7 +2003,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
      /// The present mode.
      mode: vk::PresentModeKHR,
      /// The fence each image is taken with.
-@@ -358,7 +362,8 @@ impl Remaking for Remake<'_> {
+@@ -358,7 +370,8 @@ impl Remaking for Remake<'_> {
  impl RtSwapchain {
      /// A swapchain over `surface`, presented on `device`'s presenting queue, made at the first
      /// draw. Refused, with the surface destroyed, where the device's queue family does not
@@ -1985,7 +2013,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
      ///
      /// # Safety
      ///
-@@ -383,7 +388,8 @@ impl RtSwapchain {
+@@ -383,7 +396,8 @@ impl RtSwapchain {
              reason
          };
          // SAFETY: `surface` and `physical` are live, of one instance.
@@ -1995,7 +2023,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
          // SAFETY: as above.
          let modes =
              unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
-@@ -401,6 +407,7 @@ impl RtSwapchain {
+@@ -401,6 +415,7 @@ impl RtSwapchain {
              surface_api,
              swapchain_api,
              surface,
@@ -2003,7 +2031,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
              mode,
              fence,
              chain: None,
-@@ -1220,7 +1227,9 @@ impl RtSwapchain {
+@@ -1220,7 +1235,9 @@ impl RtSwapchain {
          } else {
              FIFO_IMAGES
          };
@@ -2014,7 +2042,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
          if caps.max_image_count != 0 {
              count = count.min(caps.max_image_count);
          }
-@@ -1234,7 +1243,7 @@ impl RtSwapchain {
+@@ -1234,7 +1251,7 @@ impl RtSwapchain {
          let info = vk::SwapchainCreateInfoKHR::default()
              .surface(self.surface)
              .min_image_count(count)
@@ -2023,7 +2051,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
              .image_color_space(COLOR_SPACE)
              .image_extent(extent)
              .image_array_layers(1)
-@@ -1266,8 +1275,9 @@ impl RtSwapchain {
+@@ -1266,8 +1283,9 @@ impl RtSwapchain {
              let mode = if self.is_mailbox() { "MAILBOX" } else { "FIFO" };
              log::info!(
                  target: TARGET,
@@ -2035,7 +2063,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
              );
          }
          Ok(Chain {
-@@ -1300,7 +1310,8 @@ impl RtSwapchain {
+@@ -1300,7 +1318,8 @@ impl RtSwapchain {
                  refused("vkGetSwapchainImagesKHR", e)
              })?;
          let extent = info.image_extent;
@@ -2045,7 +2073,7 @@ index 5e2eb41fb1e644af6c4068ca2bba1945c7d59c10..6be7e1ded2071f31d502a6b455cc931e
          let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
          let mut images: Vec<Image> = Vec::with_capacity(raw_images.len());
          let undo = |images: Vec<Image>, e: Refused| {
-@@ -2007,7 +2018,7 @@ mod tests {
+@@ -2007,7 +2026,7 @@ mod tests {
              formats: *mut vk::SurfaceFormatKHR,
          ) -> vk::Result {
              let format = vk::SurfaceFormatKHR {
@@ -2096,10 +2124,10 @@ index 32c07c5e29a1e2a20c79f2960cf88a68c7cc942b..1012851474a114cf091346ce97f9c98a
      d.storage_mode = rt::StorageMode::Private;
      d
 diff --git a/crates/reims-vgpu-vulkan/src/swapchain.rs b/crates/reims-vgpu-vulkan/src/swapchain.rs
-index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a9205735d30283e 100644
+index fd70b97577f672a72dee357ae2d6cd276a04946e..22d0acea766abd5bd94f0e0259aaebe4538b9dd9 100644
 --- a/crates/reims-vgpu-vulkan/src/swapchain.rs
 +++ b/crates/reims-vgpu-vulkan/src/swapchain.rs
-@@ -1,15 +1,20 @@
+@@ -1,15 +1,21 @@
 -//! What a display window's swapchain takes of the window system's rules, on Linux, Windows and
 -//! macOS: the surface's format, the present mode and the images asked for, the size, the take of
 -//! an image, the remake, the retired swapchains and the one lock over the window system's calls.
@@ -2121,7 +2149,8 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
 -//! stays empty; the reason is logged. Its images take the usages of [`USAGE`] that the surface
 +//! `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`, or, where it offers none, `R8G8B8A8_UNORM` there
 +//! ([`FORMATS`], [`COLOR_SPACE`], [`surface_format`]): a format the display draws into, which the
-+//! compositor reads as sRGB. Android's surfaces offer the second alone. The display's draws are
++//! compositor reads as sRGB. The bundled Android PanVK presents through an RGBA8 hardware
++//! buffer even when it advertises both formats, so only RGBA8 matches that window. The display's draws are
 +//! render passes whose pipelines are made for the drawable's format, so the same pixels show
 +//! through either; only the order of their bytes in the image differs. Where the surface offers
 +//! neither there is no swapchain, and the window stays empty; the reason is logged. Its images
@@ -2129,7 +2158,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
  //! lists (`supportedUsageFlags`), and no other ([`image_usage`]): Vulkan's create takes no usage
  //! the surface does not list (`VUID-VkSwapchainCreateInfoKHR-presentMode-01427`). The input
  //! attachment usage is one of them, taken on every surface that lists it, whatever the device:
-@@ -18,7 +23,10 @@
+@@ -18,7 +24,10 @@
  //!
  //! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX
  //! where the surface offers it, with at least four images, so that taking an image rarely waits
@@ -2141,7 +2170,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
  //! way a frame faster than the screen replaces or queues behind the one before: the window shows
  //! up to the screen's rate. FIFO_LATEST_READY (`VK_EXT_present_mode_fifo_latest_ready`) is not
  //! asked for: it would serve only a surface without MAILBOX, and every surface measured offers
-@@ -135,10 +143,30 @@ pub(crate) const MAILBOX_IMAGES: u32 = 4;
+@@ -135,10 +144,40 @@ pub(crate) const MAILBOX_IMAGES: u32 = 4;
  /// With FIFO.
  pub(crate) const FIFO_IMAGES: u32 = 3;
  
@@ -2157,8 +2186,18 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
 +
 +/// The format of a swapchain over a surface offering `offered`: the first of [`FORMATS`] it
 +/// offers in [`COLOR_SPACE`]; `None` where it offers neither.
-+pub(crate) fn surface_format(offered: &[vk::SurfaceFormatKHR]) -> Option<vk::Format> {
-+    FORMATS.into_iter().find(|&format| {
++pub(crate) fn surface_format(
++    offered: &[vk::SurfaceFormatKHR],
++    panvk_window: bool,
++) -> Option<vk::Format> {
++    // The bundled driver's Android WSI allocates R8G8B8A8_UNORM AHardwareBuffers
++    // and posts their bytes to an RGBA_8888 window without a channel conversion.
++    let formats: &[vk::Format] = if panvk_window {
++        &[vk::Format::R8G8B8A8_UNORM]
++    } else {
++        &FORMATS
++    };
++    formats.iter().copied().find(|&format| {
 +        (offered.iter()).any(|f| f.format == format && f.color_space == COLOR_SPACE)
 +    })
 +}
@@ -2174,7 +2213,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
  /// The usages a swapchain asks its images for, of those the surface supports ([`image_usage`]):
  /// a colour attachment, transfers both ways, sampling, and an input attachment (the module doc,
  /// "Making it").
-@@ -412,9 +440,10 @@ pub(crate) fn take_image(
+@@ -412,9 +451,10 @@ pub(crate) fn take_image(
  }
  
  /// The present mode of a swapchain over a surface offering `modes` (the module doc): MAILBOX
@@ -2187,7 +2226,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
          vk::PresentModeKHR::MAILBOX
      } else {
          vk::PresentModeKHR::FIFO
-@@ -479,15 +508,58 @@ mod tests {
+@@ -479,15 +519,62 @@ mod tests {
          extent.map(|e| (e.width, e.height))
      }
  
@@ -2218,7 +2257,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
 +            format,
 +            color_space: COLOR_SPACE,
 +        };
-+        let taken = |offered: &[vk::SurfaceFormatKHR]| surface_format(offered).map(F::as_raw);
++        let taken = |offered: &[vk::SurfaceFormatKHR]| surface_format(offered, false).map(F::as_raw);
 +        let (bgra, rgba) = (F::B8G8R8A8_UNORM.as_raw(), F::R8G8B8A8_UNORM.as_raw());
 +        assert_eq!(
 +            taken(&[srgb(F::R8G8B8A8_UNORM), srgb(F::B8G8R8A8_UNORM)]),
@@ -2243,6 +2282,10 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
 +        };
 +        assert_eq!(taken(&[p3]), None, "another colour space");
 +        assert_eq!(taken(&[]), None);
++        let panvk = |offered: &[vk::SurfaceFormatKHR]| surface_format(offered, true).map(F::as_raw);
++        assert_eq!(panvk(&[srgb(F::B8G8R8A8_UNORM), srgb(F::R8G8B8A8_UNORM)]), Some(rgba));
++        assert_eq!(panvk(&[srgb(F::R8G8B8A8_UNORM)]), Some(rgba));
++        assert_eq!(panvk(&[srgb(F::B8G8R8A8_UNORM), p3]), None);
 +    }
 +
      /// The images take the input attachment usage where the surface lists it, and not where it
@@ -3538,7 +3581,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  #import "RgfxUnsupported.h"
  #import "RgfxUploads.h"
  
-@@ -1939,6 +1940,9 @@ @implementation RgfxCmdBuffer {
+@@ -1939,6 +1940,9 @@ enum RgfxStage : unsigned {
  	// names leaves the host before it runs, as Metal's buffer with retained references keeps what
  	// it encodes.
  	RgfxKept _kept;
@@ -3548,7 +3591,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	// The IOSurface copies this buffer writes, written back to their surfaces' pages
  	// when it completes (RgfxIOSurface.h).
  	std::vector<std::shared_ptr<void>> _surfaceWrites;
-@@ -2145,6 +2149,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2145,6 +2149,7 @@ enum RgfxStage : unsigned {
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
@@ -3556,7 +3599,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
-@@ -2281,6 +2286,7 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+@@ -2281,6 +2286,7 @@ enum RgfxStage : unsigned {
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
@@ -3564,7 +3607,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
-@@ -2344,6 +2350,14 @@ - (void)commit
+@@ -2344,6 +2350,14 @@ enum RgfxStage : unsigned {
  	// so whichever thread posts this buffer (rgfxPost, after _readyToPost's release) posts the
  	// held first (RgfxSerializer::postHeldCreates, publishVia).
  	std::atomic_thread_fence(std::memory_order_acquire);
@@ -3666,7 +3709,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  
  #include <cstdio>
  #include <mutex>
-@@ -120,6 +122,38 @@ void noteNil(const char *creator, const char *cause, const std::string &asked)
+@@ -120,6 +122,38 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  
  } // namespace
  
@@ -3705,7 +3748,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  @implementation RgfxMetalDevice (Resources)
  
  // --- buffers -----------------------------------------------------------------
-@@ -297,6 +331,11 @@ @implementation RgfxMetalDevice (Resources)
+@@ -297,6 +331,11 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  {
  	// A diagnostic of an ask for protection options; the make answers as without them.
  	rgfxNoteProtectionAsk(RgfxProtectionMake::surfaceTexture, descriptor);
@@ -3717,7 +3760,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  	// Where Metal ends the process, so does the bundle, sending nothing; else over this
  	// process's copy of the plane in the device region, synced with the surface's pages
  	// (RgfxIOSurface.h).
-@@ -394,6 +433,61 @@ @implementation RgfxMetalDevice (Resources)
+@@ -394,6 +433,61 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  	                                bytesPerRow:bytesPerRow];
  }
  
@@ -3783,7 +3826,7 @@ diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDev
 index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808da060e23e 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2160,7 +2160,11 @@ - (BOOL)supportsPlacementSparse
+@@ -2160,7 +2160,11 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
  {
  	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
@@ -3796,7 +3839,7 @@ index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808d
  	return _caps.supportsFamily(static_cast<int64_t>(gpuFamily));
  }
  
-@@ -2175,6 +2179,9 @@ - (BOOL)rgfxAppleRules
+@@ -2175,6 +2179,9 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  
  - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
  {
@@ -3806,7 +3849,7 @@ index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808d
  	return _caps.supportsFeatureSet(static_cast<uint64_t>(featureSet));
  }
  
-@@ -2736,13 +2743,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
+@@ -2736,13 +2743,14 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  	return nil;
  }
  

@@ -44,6 +44,11 @@ func main() {
 		err = dataCmd(os.Args[2:])
 	case "decrypt":
 		err = decryptCmd(os.Args[2:])
+	case "gpu-display":
+		if len(os.Args) != 3 {
+			usage()
+		}
+		err = gpuDisplay(os.Args[2])
 	case "job":
 		err = jobCmd(os.Args[2:])
 	default:
@@ -64,6 +69,7 @@ func usage() {
        fwprep cache [-from SRC | -patch-only] DIR
        fwprep registry DEVICETREE OUT.bin
        fwprep data -root DIR -ikernel PATH [-lockscreen]
+       fwprep gpu-display ROOT
        fwprep job -root DIR`)
 	os.Exit(2)
 }

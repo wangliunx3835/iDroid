@@ -6,10 +6,13 @@ PrismGuest 是面向 Redmi K60 至尊版的 Android 应用，基于 [tiann/iDroi
 
 - **桌面图标。** 保留图标数据库的共享文件映射，覆盖整段映射内混有共享页的情况。改动来自 [iDroid #53](https://github.com/tiann/iDroid/pull/53)。
 - **安装服务。** 支持 Darwin 的身份恢复标记，修复安装辅助服务临时使用 UID/GID 33 后无法恢复的问题。来源见 [iDroid #39](https://github.com/tiann/iDroid/pull/39)。
-- **桌面显示。** 在 `corot` 的 Redmi K60 至尊版上，iOS 软件绘制的画面以 BGRA 原始像素传给 Android。首帧发全屏，后续发送首个和最后一个变化行之间的像素，相同画面跳过。Android 硬件 Canvas 处理颜色转换及缩放。全屏滑动仍可能需要传输整帧。在 `files/ikernel.log` 中查找 `panel negotiated K60U` 可确认启用；使用 `--log frames` 可查看字节数和更新帧数。
+- **软件回退显示。** 在 `corot` 的 Redmi K60 至尊版上，iOS 软件绘制的画面以 BGRA 原始像素传给 Android。首帧发全屏，后续发送首个和最后一个变化行之间的像素，相同画面跳过。Android 硬件 Canvas 处理颜色转换及缩放。全屏滑动仍可能需要传输整帧。在 `files/ikernel.log` 中查找 `panel negotiated K60U` 可确认启用；使用 `--log frames` 可查看字节数和更新帧数。
 - **K60U 软件绘制。** 0.1.3 恢复 iPhone 14 的 1170 × 2532 原生帧缓冲及 460 ppi。软件路径的来宾刷新目标仍为 30 Hz。面板连接支持 LZ4 1.10.0 无损行数据，原始 BGRA 用于低压缩收益的画面或旧客户端。日志 `actual software surface` 显示实际来宾尺寸，`panel BGRA` 中的 `wire`、`rows`、`encode_ms`、`send_ms` 分别记录实际负载字节、原始变化行字节、压缩耗时及写入耗时。
 - **电量。** Android 将实际电量、充电和插电状态写入 `files/host-battery-v1`，来宾通过 `IOPMPowerSource` 读取，电量或充电状态变化时通知已订阅的 `powerd`。来宾首次读取时记录 `power source: guest read Android battery`。Android 省电模式和最近一次温控状态单独记录在 `files/host-power-state.txt`。
-- **Metal。** 原厂 Mali-G715 驱动缺少当前翻译器依赖的 `shaderInt64`、`VK_EXT_robustness2` 等能力。此版本在设备探测失败时保留 iOS 软件绘制。小米 15S Pro 的 G925 实验补丁只对它对应的设备和驱动生效，来源见 [iDroid #24](https://github.com/tiann/iDroid/pull/24)。
+- **K60U 硬件绘制（0.1.4 测试版）。** 在 `corot` 上，iOS 的 Metal 插件通过 reims-vgpu 和 metal2vulkan 将绘制交给 APK 内置的 PanVK 26.3.1。渲染进程和着色器编译进程直接打开同一份 arm64 ICD，使用手机的 Mali 内核驱动。设备初始化保留完整的 Vulkan 能力检查。其他机型沿用原驱动选择。驱动版本和校验值见 [PanVK release](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1) 和 `scripts/prepare-panvk.py`。
+- **桌面合成。** 采用 1170 × 2532、460 ppi 的原生来宾画面和单平面 BGRA8。启动时将像素格式合并进已有固件的托管偏好。启用 GPU 时 Core Animation 用渲染通道绘制模糊效果。SwiftUI RenderBox 只在转译器确实启用 framebuffer feedback 时使用 GPU。设备初始化失败会提示使用软件绘制。
+- **K60U 全屏与送帧（0.1.5）。** 全屏竖屏模式将完整来宾图像映射到实际 Android 窗口，摄像头开孔周围也用于显示。GPU 图层、软件画面和触摸使用同一个矩形，来宾帧缓冲保持 1170 × 2532。窗口宽高比与 iPhone 有差异时，两个方向的缩放比例略有不同。PanVK 的 Android 窗口和硬件缓冲都使用 RGBA8888，交换链据此选择 RGBA8，iOS 的源画面仍使用 BGRA8。
+- **实机验证。** 冷启动后，独立的 `files/gpu-raster.log` 记录识别出的 G715，以及三角形内外两个像素的 RGBA 读回结果。`RASTER_PASS` 说明此机的 Vulkan 光栅化测试通过。在桌面滑动后对照 `files/gpu-host.log` 中 backboardd 或 SpringBoard 的非零 `draws`、已完成的 command buffers 和 `frames to the app`；三者对应来宾绘制、队列完成、画面送达。单看探测通过或宿主画面缩放不能确认桌面在 GPU 上绘制。
 - **签名。** 覆盖安装需要与手机已装版本匹配的发布私钥。构建时指定 `PRISMGUEST_KEYSTORE`，通过 `PRISMGUEST_STORE_PASS=file:/私有路径/口令文件` 读取口令。仅打包可用 `PRISMGUEST_UNSIGNED=1`。本地开发可显式设置 `PRISMGUEST_DEV_KEY=1`。Actions 的私有签名配置使用 `ANDROID_KEYSTORE`（Base64）和 `ANDROID_KEYSTORE_PASSWORD`。
 - **验证。** 用 Android arm64 的 `vmcopytest` 在 QEMU 用户态运行，测试共享写入和安装服务身份恢复。用 `c++ -std=c++20 -O2 -Ikernel tests/host/scanouttest.cpp -o /tmp/scanouttest && /tmp/scanouttest` 检查局部像素、重复画面、尺寸变化、重连。Rust 测试 `tests::floor::k60_ultra_reported_features_select_guest_software_rendering` 重放该设备报告的能力差异。模拟结果不表示实机帧率。
 - **测试 APK 的构建。** Android 内核兼容层、显示 JNI、固件准备程序和 GPU 主机及其 Rust 库从源码编译。iOS 来宾侧的音频驱动、安装守护程序、Metal 插件取自上游 v0.1 APK。应用首次启动时自行准备 Apple 固件。此分支未在 K60 至尊版上完成开机回归。
@@ -127,8 +130,8 @@ APFS images on the computer as well; [`ipsw`](https://github.com/blacktop/ipsw) 
 ## Hardware rendering
 
 On a phone whose GPU can do it iOS draws with that GPU: its Metal goes through
-[reims-vgpu](https://github.com/steelbrain/reims-vgpu) to Vulkan, and the frames reach
-the screen without a copy, at the screen's refresh rate. An app built after
+[reims-vgpu](https://github.com/steelbrain/reims-vgpu) to Vulkan, and the display host delivers buffers to the screen. On the K60 Ultra, the bundled
+PanVK driver may copy the finished GPU image into its Android window. An app built after
 `scripts/gpu-sources.sh` (fetches and patches the sources) and `scripts/build-gpu.sh`
 carries the GPU's host and starts it itself; without them, or on a device without such
 a GPU, iOS draws on the CPU. What the parts are, how to build, boot, test and measure
@@ -138,7 +141,7 @@ is in [gpu/README.md](gpu/README.md).
 
 `app/` (package `dev.prismguest.panel`, plain Java, built without Gradle) shows the panel on
 the whole screen, under Android's hidden system bars and around a camera cutout; where
-the screen's shape is not the panel's, the panel is as large as fits. There are no
+the screen’s shape differs, the K60 Ultra fills its portrait window and other configurations fit the panel inside it. There are no
 buttons on it: the Android volume keys are the phone's, and with no lock screen the side
 button has nothing to do (should iOS turn the panel off, a touch presses it). Swipes from
 the screen's edges reach iOS as its own edge swipes (Home, Control Center); Android shows
