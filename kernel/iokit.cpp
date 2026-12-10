@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -29,6 +30,8 @@
 #include "path.h"
 #include "signals.h"
 #include "vm.h"
+
+namespace idroid { extern char g_exe_path[1024]; }
 
 namespace idroid::iokit {
 namespace {
@@ -740,6 +743,75 @@ uint32_t object_port(int node) {
 uint32_t iterator_port(std::vector<int> items) {
   g_iters.push_back({std::move(items), 0});
   return ipc::kobject_port(Kobj::kIoIterator, g_iters.size() - 1);
+}
+
+// powerd registers one IOGeneralInterest callback for the internal battery. A send right
+// to the notifier rides with the event so IOKitLib can discard late events after cancellation.
+struct BatteryInterest {
+  uint32_t wake, notifier_id, provider;
+  uint64_t iterator;
+  uint64_t reference[8]{};
+  BatterySample previous{};
+  std::string file;
+};
+
+void* watch_battery(void* arg) {
+  std::unique_ptr<BatteryInterest> watch(static_cast<BatteryInterest*>(arg));
+  while (true) {
+    sleep(2);
+    uint32_t notifier = 0;
+    if (!ipc::kobject_name(watch->notifier_id, Kobj::kIoIterator, watch->iterator, &notifier)) break;
+    if (!notifier) continue;
+    BatterySample sample;
+    if (!read_battery(watch->file.c_str(), &sample) || sample == watch->previous) continue;
+    // mach header, one provider port descriptor, OSNotificationHeader64, IOServiceInterestContent64.
+    uint32_t msg[31]{};
+    msg[0] = 0x80000000u;
+    msg[1] = sizeof msg;
+    msg[5] = 53;             // kOSNotificationMessageID
+    msg[6] = 1;
+    msg[7] = watch->provider;
+    msg[9] = 19u << 16;      // COPY_SEND in byte 10 of the descriptor
+    msg[10] = 12;
+    msg[11] = 160;           // kIOServiceMessageNotificationType
+    memcpy(&msg[12], watch->reference, sizeof watch->reference);
+    msg[28] = 0xe0024100u;   // kIOPMMessageBatteryStatusHasChanged
+    if (ipc::kernel_send(watch->wake, 20, reinterpret_cast<const uint8_t*>(msg),
+                         sizeof msg, notifier) != ipc::MACH_MSG_SUCCESS) break;
+    watch->previous = sample;
+  }
+  ipc::port_deallocate(watch->provider);
+  return nullptr;
+}
+
+void register_battery_interest(const Request& rq, uint32_t notifier) {
+  const char* base = strrchr(g_exe_path, '/');
+  if (strcmp(base ? base + 1 : g_exe_path, "powerd") || rq.nports != 1 ||
+      !ipc::port_is_receive(rq.ports[0]) || !rq.body || !rq.data || rq.size < 24) return;
+  const uint8_t* end = rq.body + rq.size - 24;
+  const char type[] = "IOGeneralInterest";
+  constexpr size_t type_padded = (sizeof type + 3) & ~size_t(3);
+  if (rq.data < rq.body || rq.data > end || size_t(end - rq.data) < 12 + type_padded) return;
+  uint32_t length, count;
+  memcpy(&length, rq.data + 4, 4);
+  memcpy(&count, rq.data + 8 + type_padded, 4);
+  if (length != sizeof type || memcmp(rq.data + 8, type, sizeof type) ||
+      count < 4 || count > 8 || size_t(end - rq.data) < 12 + type_padded + count * 8) return;
+  auto watch = std::make_unique<BatteryInterest>();
+  watch->file = battery_file();
+  if (!read_battery(watch->file.c_str(), &watch->previous)) return;
+  watch->wake = rq.ports[0];
+  if (ipc::kobject_of(notifier, &watch->iterator, &watch->notifier_id) != Kobj::kIoIterator) return;
+  watch->provider = object_port(g_battery_node);
+  memcpy(watch->reference, rq.data + 12 + type_padded, count * 8);
+  pthread_t thread;
+  BatteryInterest* raw = watch.release();
+  if (create_host_thread(&thread, nullptr, watch_battery, raw) == 0) {
+    pthread_detach(thread);
+  } else {
+    ipc::port_deallocate(raw->provider);
+    delete raw;
+  }
 }
 
 // ---- request reading ----------------------------------------------------------------------
@@ -1469,11 +1541,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       out.ports.push_back(iterator_port(found));
       return true;
     }
-    case 2850: case 2869:  // io_service_add_interest_notification(_64)
-      // The notification object: nothing here changes state, so it never fires. A null
-      // object reads as a failure (IORegisterForSystemPower's callers give up).
-      out.ports.push_back(iterator_port({}));
+    case 2850: case 2869: {  // io_service_add_interest_notification(_64)
+      uint32_t notifier = iterator_port({});
+      if (node >= 0 && node == g_battery_node && rq.id == 2869) register_battery_interest(rq, notifier);
+      out.ports.push_back(notifier);
       return true;
+    }
     case 2809: {  // io_registry_entry_from_path
       std::string p = rd.cstr();
       int i = from_path(p);

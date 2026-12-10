@@ -616,6 +616,13 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.spec(sp);
       return 0;
     }
+    case gen::MIG_mach_port_get_refs: {
+      uint32_t refs = 0;
+      int kr = static_cast<int>(rq.kobj_data) == ipc::current_task()
+          ? ipc::port_get_refs(arg<uint32_t>(rq, 0), arg<uint32_t>(rq, 4), &refs) : KERN_INVALID_ARGUMENT;
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &refs, sizeof refs);
+      return 0;
+    }
     case gen::MIG_mach_port_get_context_from_user: {
       // (name) -> context (this task's own ports)
       uint64_t ctx = 0;

@@ -86,6 +86,9 @@ if [ ! -f "$KS" ]; then
   keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
     -keysize 2048 -validity 10000 -dname "CN=PrismGuest development" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks "$KS" --ks-pass "${PRISMGUEST_STORE_PASS:-pass:android}" \
-  --key-pass "${PRISMGUEST_KEY_PASS:-${PRISMGUEST_STORE_PASS:-pass:android}}" --out "$O/prismguest.apk" "$O/aligned.apk"
+set -- --ks "$KS" --ks-pass "${PRISMGUEST_STORE_PASS:-pass:android}"
+if [ -n "${PRISMGUEST_KEY_PASS:-}" ]; then
+  set -- "$@" --key-pass "$PRISMGUEST_KEY_PASS"
+fi
+"$BT/apksigner" sign "$@" --out "$O/prismguest.apk" "$O/aligned.apk"
 "$BT/apksigner" verify "$O/prismguest.apk"

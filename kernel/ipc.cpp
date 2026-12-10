@@ -1518,6 +1518,18 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   return insert(id, R_SEND);
 }
 
+// MOVE_SEND of a MIG reply can give the notification object a different user name.
+// A live port with no local name is temporarily in transit between IPC messages.
+bool kobject_name(uint32_t id, mig::Kobj kind, uint64_t data, uint32_t* name) {
+  IpcHold h;
+  if (!id || id >= g->port_hi) return false;
+  Port& p = g->ports[id];
+  if (!p.used || !p.alive || p.kind != Kind::kKobj || p.kobj != kind || p.kobj_data != data) return false;
+  uint32_t index = rev(g_task)[id];
+  *name = index ? name_of(index) : 0;
+  return true;
+}
+
 // The kernel object `name` stands for is gone (a thread ended, a semaphore was destroyed):
 // its port dies, and the names tasks have for it become dead names.
 void kobject_destroy(uint32_t name) {
@@ -1529,13 +1541,14 @@ void kobject_destroy(uint32_t name) {
   kill_port(e->port);
 }
 
-mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
+mig::Kobj kobject_of(uint32_t name, uint64_t* data, uint32_t* port_id) {
   IpcHold h;
   Entry* e = entry(name);
   if (!e || e->dead_urefs || e->port == kDead) return mig::Kobj::kNone;
   Port& p = g->ports[e->port];
   if (p.kind != Kind::kKobj) return mig::Kobj::kNone;
   if (data) *data = p.kobj_data;
+  if (port_id) *port_id = e->port;
   return p.kobj;
 }
 
@@ -1768,6 +1781,21 @@ int port_move_member(uint32_t member, uint32_t after) {
   return 0;
 }
 
+int port_get_refs(uint32_t name, uint32_t right, uint32_t* refs) {
+  IpcHold h;
+  Entry* e = entry(name);
+  if (!e) return 15;  // KERN_INVALID_NAME
+  switch (right) {
+    case 0: *refs = e->send_urefs; break;
+    case 1: *refs = e->recv; break;
+    case 2: *refs = e->sonce; break;
+    case 3: *refs = e->pset; break;
+    case 4: *refs = e->dead_urefs; break;
+    default: return 4;
+  }
+  return 0;
+}
+
 int port_type(uint32_t name, uint32_t* type) {
   IpcHold h;
   Entry* e = entry(name);
@@ -1883,7 +1911,8 @@ bool port_is_receive(uint32_t name) {
   return e && (e->recv || e->pset);
 }
 
-uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_t* msg, uint32_t size) {
+uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_t* msg, uint32_t size,
+                     uint32_t reply_send_right) {
   IpcHold h;
   uint32_t bits, id;
   memcpy(&bits, msg, 4);
@@ -1893,7 +1922,8 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id || dest_id == kDead)
     return MACH_SEND_INVALID_DEST;
   Msg* m;
-  uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
+  uint64_t r = copyin_msg(msg, size, (bits & ~0x1F1Fu) | (reply_send_right ? (19u << 8) : 0u),
+                          reply_send_right, id, &m);
   if (r) return r;
   m->sender_pid = 0;
   m->sender_uid = m->sender_gid = 0;
